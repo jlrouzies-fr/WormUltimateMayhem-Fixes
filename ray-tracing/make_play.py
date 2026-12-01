@@ -102,6 +102,13 @@ def main():
     if (DST / "CG").exists():
         shutil.rmtree(DST / "CG")
     shutil.copytree(SRC / "CG", DST / "CG")
+    # compiled compute programs (wumrt_cache\<key>.bin, keyed by source + defines + driver): the
+    # main sandbox's are valid here too, so rt-play's first match start skips the ~9 s compile
+    if (SRC / "wumrt_cache").is_dir():
+        (DST / "wumrt_cache").mkdir(exist_ok=True)
+        for f in (SRC / "wumrt_cache").glob("*.bin"):
+            if not (DST / "wumrt_cache" / f.name).exists():
+                shutil.copy2(f, DST / "wumrt_cache" / f.name)
     for name, target in LINKS.items():
         junction(name, target)
     (DST / "wumrt.ini").write_text(play_ini(scale), newline="\n")     # LF like the sandbox's

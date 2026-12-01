@@ -2114,63 +2114,224 @@ static struct kept_programs *KP;
 static struct { GLuint prog; u64 hash; } made[16];
 static u32 nmade;
 
-/* defines: extra #define lines, inserted after the #version line (or NULL). */
-static GLuint compile_program(const char *path, const char *defines)
+/* ---- compiling compute programs without freezing the game -------------------------------
+   Compiling the tracer took the driver ~9 s on the render thread at every match start, long
+   enough for Windows to call a full-screen game "not responding". Two remedies:
+   - a program-binary cache: a linked program is saved as wumrt_cache\<key>.bin beside the exe
+     (key: source text + defines + GL renderer/version), and later starts load it in milliseconds;
+   - background compiles (GL_KHR/ARB_parallel_shader_compile): load_program() starts the four
+     programs and returns at once; each frame it asks whether they are done (no tracing until
+     then, or the previous programs keep tracing on a reload).
+   Other modules (fx, atmos, motion) still compile synchronously through rt_compile_compute(),
+   but get the cache too. */
+#define GL_COMPLETION_STATUS 0x91B1
+#define GL_PROGRAM_BINARY_RETRIEVABLE_HINT 0x8257
+#define GL_PROGRAM_BINARY_LENGTH 0x8741
+
+static struct {
+    int state;                                  /* 0 not tried, 1 ready, -1 unavailable */
+    int parallel;                               /* background compiles available */
+    void (APIENTRY *ProgramBinary)(GLuint, GLenum, const void *, GLsizei);
+    void (APIENTRY *GetProgramBinary)(GLuint, GLsizei, GLsizei *, GLenum *, void *);
+    void (APIENTRY *ProgramParameteri)(GLuint, GLenum, GLint);
+    u64 driver;                                 /* hash of the GL renderer and version strings */
+} PC;
+
+static void pc_init(void)
 {
-    char *src = read_file(path), logbuf[4096];
+    void (APIENTRY *threads)(GLuint) = (void *)rt_real_proc("glMaxShaderCompilerThreadsKHR");
+    const char *a, *b;
+    if (PC.state) return;
+    if (!threads) threads = (void *)rt_real_proc("glMaxShaderCompilerThreadsARB");
+    PC.ProgramBinary = (void *)rt_real_proc("glProgramBinary");
+    PC.GetProgramBinary = (void *)rt_real_proc("glGetProgramBinary");
+    PC.ProgramParameteri = (void *)rt_real_proc("glProgramParameteri");
+    a = (const char *)glGetString(GL_RENDERER);       /* GL 1.1: from opengl32, not wglGetProcAddress */
+    b = (const char *)glGetString(GL_VERSION);
+    PC.driver = hash_bytes(hash_bytes(0xD71, a ? a : "", a ? (u32)strlen(a) : 0), b ? b : "", b ? (u32)strlen(b) : 0);
+    if (threads) { threads(0xFFFFFFFFu); PC.parallel = 1; }      /* as many threads as the driver likes */
+    PC.state = (PC.ProgramBinary && PC.GetProgramBinary && PC.ProgramParameteri) ? 1 : -1;
+    rt_log("rt: program cache %s, background compiles %s (%s / %s)", PC.state > 0 ? "on" : "unavailable",
+           PC.parallel ? "on" : "unavailable", a ? a : "?", b ? b : "?");
+}
+
+static void pc_path(char *out, size_t n, u64 key)
+{
+    snprintf(out, n, "wumrt_cache\\%016llx.bin", (unsigned long long)key);
+}
+
+static GLuint pc_load(u64 key)
+{
+    char path[64];
+    FILE *f;
+    long n;
+    unsigned char *data;
+    GLuint prog;
+    GLint ok = 0;
+    GLenum format;
+    if (PC.state <= 0) return 0;
+    pc_path(path, sizeof path, key);
+    if (!(f = fopen(path, "rb"))) return 0;
+    fseek(f, 0, SEEK_END); n = ftell(f); fseek(f, 0, SEEK_SET);
+    data = n > 8 ? malloc((size_t)n) : NULL;
+    if (!data || fread(data, 1, (size_t)n, f) != (size_t)n) { fclose(f); free(data); return 0; }
+    fclose(f);
+    memcpy(&format, data, 4);
+    prog = gl.CreateProgram();
+    PC.ProgramBinary(prog, format, data + 4, (GLsizei)(n - 4));
+    free(data);
+    gl.GetProgramiv(prog, GL_LINK_STATUS, &ok);
+    if (!ok) { gl.DeleteProgram(prog); remove(path); return 0; }   /* stale (driver update): compile anew */
+    return prog;
+}
+
+static void pc_save(GLuint prog, u64 key)
+{
+    char path[64];
+    GLint n = 0;
+    GLsizei got = 0;
+    GLenum format = 0;
+    unsigned char *data;
+    FILE *f;
+    if (PC.state <= 0) return;
+    gl.GetProgramiv(prog, GL_PROGRAM_BINARY_LENGTH, &n);
+    if (n <= 0 || !(data = malloc((size_t)n + 4))) return;
+    PC.GetProgramBinary(prog, n, &got, &format, data + 4);
+    memcpy(data, &format, 4);
+    CreateDirectoryA("wumrt_cache", NULL);
+    pc_path(path, sizeof path, key);
+    if (got > 0 && (f = fopen(path, "wb"))) {
+        fwrite(data, 1, (size_t)got + 4, f);
+        fclose(f);
+    }
+    free(data);
+}
+
+/* One program on its way: begin_program() starts it, poll_program() moves it on. */
+struct pending {
+    const char *path;
+    GLuint sh, prog;
+    u64 hash, key;
+    int stage;          /* 0 idle, 1 compiling, 2 linking, 3 done, -1 failed */
+    double t0;
+};
+
+static void begin_program(struct pending *pp, const char *path, const char *defines)
+{
+    char *src = read_file(path);
     const char *srcs[3];
     GLint lens[3];
     char *eol;
-    GLuint sh, prog;
-    GLint ok = 0;
-
-    if (!src) { rt_log("rt: %s not found", path); return 0; }
+    memset(pp, 0, sizeof *pp);
+    pp->path = path;
+    pp->t0 = qpc_us();
+    pc_init();
+    if (!src) { rt_log("rt: %s not found", path); pp->stage = -1; return; }
     eol = strchr(src, '\n');
-    if (!eol) { free(src); return 0; }
+    if (!eol) { free(src); pp->stage = -1; return; }
     {
         u64 h = hash_bytes(hash_bytes(0x5EED, src, (u32)strlen(src)), defines ? defines : "", defines ? (u32)strlen(defines) : 0);
         GLboolean (APIENTRY *is_program)(GLuint) = (void *)rt_real_proc("glIsProgram");
         u32 k;
+        pp->hash = h;
+        pp->key = hash_bytes(h, &PC.driver, sizeof PC.driver);
         for (k = 0; KP && is_program && k < 8; k++)
             if (KP->e[k].prog && KP->e[k].hash == h && is_program(KP->e[k].prog)) {
-                prog = KP->e[k].prog;
+                pp->prog = KP->e[k].prog;
                 KP->e[k].prog = 0;
                 free(src);
-                made[nmade++ & 15].prog = prog; made[(nmade - 1) & 15].hash = h;
+                pp->stage = 3;
                 rt_log("rt: %s unchanged, program taken over from the previous core", path);
-                return prog;
+                return;
             }
-        made[nmade & 15].hash = h;          /* the program id is filled in below */
+    }
+    if ((pp->prog = pc_load(pp->key))) {
+        free(src);
+        pp->stage = 3;
+        rt_log("rt: %s loaded from the program cache in %.0f ms", path, (qpc_us() - pp->t0) / 1000);
+        return;
     }
     srcs[0] = src; lens[0] = (GLint)(eol + 1 - src);
     srcs[1] = defines ? defines : ""; lens[1] = (GLint)strlen(srcs[1]);
     srcs[2] = eol + 1; lens[2] = (GLint)strlen(eol + 1);
-    sh = gl.CreateShader(GL_COMPUTE_SHADER);
-    gl.ShaderSource(sh, 3, srcs, lens);
-    gl.CompileShader(sh);
-    gl.GetShaderiv(sh, GL_COMPILE_STATUS, &ok);
+    pp->sh = gl.CreateShader(GL_COMPUTE_SHADER);
+    gl.ShaderSource(pp->sh, 3, srcs, lens);
+    gl.CompileShader(pp->sh);           /* returns at once with background compiles */
     free(src);
-    if (!ok) {
-        logbuf[0] = 0;
-        gl.GetShaderInfoLog(sh, sizeof logbuf, NULL, logbuf);
-        rt_log("rt: %s failed to compile:\n%s", path, logbuf);
-        gl.DeleteShader(sh);
-        return 0;
+    pp->stage = 1;
+}
+
+/* 1 done, 0 still busy (only with background compiles), -1 failed. wait: block until done. */
+static int poll_program(struct pending *pp, int wait)
+{
+    char logbuf[4096];
+    GLint ok = 0, done = 0;
+    if (pp->stage == 1) {
+        if (PC.parallel && !wait) {
+            gl.GetShaderiv(pp->sh, GL_COMPLETION_STATUS, &done);
+            if (!done) return 0;
+        }
+        gl.GetShaderiv(pp->sh, GL_COMPILE_STATUS, &ok);
+        if (!ok) {
+            logbuf[0] = 0;
+            gl.GetShaderInfoLog(pp->sh, sizeof logbuf, NULL, logbuf);
+            rt_log("rt: %s failed to compile:\n%s", pp->path, logbuf);
+            gl.DeleteShader(pp->sh);
+            pp->sh = 0;
+            pp->stage = -1;
+            return -1;
+        }
+        pp->prog = gl.CreateProgram();
+        if (PC.state > 0) PC.ProgramParameteri(pp->prog, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, 1);
+        gl.AttachShader(pp->prog, pp->sh);
+        gl.LinkProgram(pp->prog);
+        gl.DeleteShader(pp->sh);
+        pp->sh = 0;
+        pp->stage = 2;
     }
-    prog = gl.CreateProgram();
-    gl.AttachShader(prog, sh);
-    gl.LinkProgram(prog);
-    gl.DeleteShader(sh);
-    gl.GetProgramiv(prog, GL_LINK_STATUS, &ok);
-    if (!ok) {
-        logbuf[0] = 0;
-        gl.GetProgramInfoLog(prog, sizeof logbuf, NULL, logbuf);
-        rt_log("rt: %s failed to link:\n%s", path, logbuf);
-        gl.DeleteProgram(prog);
-        return 0;
+    if (pp->stage == 2) {
+        if (PC.parallel && !wait) {
+            gl.GetProgramiv(pp->prog, GL_COMPLETION_STATUS, &done);
+            if (!done) return 0;
+        }
+        gl.GetProgramiv(pp->prog, GL_LINK_STATUS, &ok);
+        if (!ok) {
+            logbuf[0] = 0;
+            gl.GetProgramInfoLog(pp->prog, sizeof logbuf, NULL, logbuf);
+            rt_log("rt: %s failed to link:\n%s", pp->path, logbuf);
+            gl.DeleteProgram(pp->prog);
+            pp->prog = 0;
+            pp->stage = -1;
+            return -1;
+        }
+        pc_save(pp->prog, pp->key);
+        rt_log("rt: %s compiled in %.0f ms (%s)", pp->path, (qpc_us() - pp->t0) / 1000,
+               PC.parallel && !wait ? "in the background" : "waiting for it");
+        pp->stage = 3;
     }
-    made[nmade++ & 15].prog = prog;
-    return prog;
+    if (pp->stage == 3) {
+        made[nmade & 15].prog = pp->prog;  /* handed to the next core on a reload when unchanged */
+        made[nmade & 15].hash = pp->hash;
+        nmade++;
+        pp->stage = 4;                      /* counted once */
+    }
+    return pp->stage == 4 ? 1 : -1;
+}
+
+static void drop_program(struct pending *pp)
+{
+    if (pp->sh) gl.DeleteShader(pp->sh);
+    if (pp->prog && pp->stage != 4) gl.DeleteProgram(pp->prog);
+    memset(pp, 0, sizeof *pp);
+}
+
+/* defines: extra #define lines, inserted after the #version line (or NULL). Blocking. */
+static GLuint compile_program(const char *path, const char *defines)
+{
+    struct pending pp;
+    begin_program(&pp, path, defines);
+    if (pp.stage < 0) return 0;
+    return poll_program(&pp, 1) > 0 ? pp.prog : 0;
 }
 
 /* For fx.c: a compute program (kept across core reloads like ours when unchanged). */
@@ -2179,22 +2340,43 @@ GLuint rt_compile_compute(const char *path, const char *defines)
     return compile_program(path, defines);
 }
 
+/* 1: the programs are ready; 0: not (still compiling in the background, or failed). */
+static struct pending LP[4];
+static int lp_busy;
+static double lp_t0;
+
 static int load_program(void)
 {
-    GLuint prog = compile_program("wumrt_trace.comp",
-                                  R.big_stacks ? "#define MESH_STACK 56\n#define TOP_STACK 32\n" : NULL);
-    GLuint fprog = compile_program("wumrt_filter.comp", NULL);
-    GLuint tprog = compile_program("wumrt_temporal.comp", NULL);
-    GLuint aprog = compile_program("wumrt_atrous.comp", NULL);
-    R.want_reload = 0;
-    if (!prog || !fprog || !tprog || !aprog) {
-        if (aprog) gl.DeleteProgram(aprog);
-        if (prog) gl.DeleteProgram(prog);
-        if (fprog) gl.DeleteProgram(fprog);
-        if (tprog) gl.DeleteProgram(tprog);
+    GLuint prog, fprog, tprog, aprog;
+    int k, busy = 0, failed = 0;
+    if (!lp_busy) {
+        lp_t0 = qpc_us();
+        begin_program(&LP[0], "wumrt_trace.comp", R.big_stacks ? "#define MESH_STACK 56\n#define TOP_STACK 32\n" : NULL);
+        begin_program(&LP[1], "wumrt_filter.comp", NULL);
+        begin_program(&LP[2], "wumrt_temporal.comp", NULL);
+        begin_program(&LP[3], "wumrt_atrous.comp", NULL);
+        lp_busy = 1;
+        R.want_reload = 0;
+    }
+    for (k = 0; k < 4; k++) {
+        int r = LP[k].stage < 0 ? -1 : poll_program(&LP[k], 0);
+        if (r == 0) busy = 1;
+        if (r < 0) failed = 1;
+    }
+    if (busy && !failed) return 0;
+    lp_busy = 0;
+    prog = LP[0].prog; fprog = LP[1].prog; tprog = LP[2].prog; aprog = LP[3].prog;
+    if (failed) {
+        for (k = 0; k < 4; k++) {
+            if (LP[k].stage == 4 && LP[k].prog) gl.DeleteProgram(LP[k].prog);
+            else drop_program(&LP[k]);
+            memset(&LP[k], 0, sizeof LP[k]);
+        }
         rt_stats.error = 2;
         return 0;
     }
+    memset(LP, 0, sizeof LP);
+    rt_log("rt: the four tracer programs took %.0f ms from the first request", (qpc_us() - lp_t0) / 1000);
     if (R.prog) gl.DeleteProgram(R.prog);
     if (R.fprog) gl.DeleteProgram(R.fprog);
     if (R.tprog) gl.DeleteProgram(R.tprog);
@@ -2531,9 +2713,10 @@ static int ensure_gpu(void)
         }
         gl.GenQueries(1, &R.query);
     }
-    if (!R.prog || R.want_reload) {
-        if (rt_stats.error == 2 && !R.want_reload) return 0;
-        if (!load_program()) return 0;
+    if (!R.prog || R.want_reload || lp_busy) {
+        int had = R.prog != 0 && rt_stats.error != 2;
+        if (rt_stats.error == 2 && !R.want_reload && !lp_busy) return 0;
+        if (!load_program()) return had && lp_busy;     /* reload under way: the old programs go on */
     }
     return 1;
 }
