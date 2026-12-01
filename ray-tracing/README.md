@@ -1471,6 +1471,24 @@ and the rim but no bevel band, because there is no bend to measure; the band sho
 convex bends (rock shoulders, rubble). A fresh explosion crater was not caught in the test
 run, so how the band looks on real cuts is not verified yet.
 
+## Fixes of 2026-12-01
+
+- **Checkerboard under worms.** With `gi_rate = 2` the dark patch of `contact_shadow` broke into
+  blocks of 8 x 4 mask pixels: the part of it that dims the sun was only applied in the blocks
+  that traced sky rays that frame. `wumrt_trace.comp` now works the contact shadow out for every
+  pixel every frame, before the sky rays. Seen fixed on Apple Core Island at 480x270
+  (`bisect_view.py`, which shoots one paused view once per settings variant into a sheet).
+- **Coarse mask fallback.** When the mask is coarser than the screen and none of the four
+  nearest mask pixels lies on the surface being shaded, `RtLight` now takes the mask pixel
+  nearest in depth among the sixteen around (within 15% + 1.5 units) instead of leaving the
+  pixel with the game's flat light. Compiles and runs; it did not visibly change the test view.
+- **Settings changed for the user:** `water_style = 0` (they prefer the game's light blue sea)
+  and `scatter = 0` (the small dark stones read as black specks on sand).
+- **Still open: hair at low tracing resolution.** With `scale = 0.25`, as the play copy uses at
+  4K, a worm's afro turns mottled (`out/bis_q.png`); at `scale = 1` it is smooth. More sky rays
+  soften it a little. Not fixed: it needs the tracer to afford a higher resolution, or a
+  resolution-aware filter.
+
 ## Known limits
 
 - Scattered objects: only on levels whose terrain textures are labelled (Apple Core Island so

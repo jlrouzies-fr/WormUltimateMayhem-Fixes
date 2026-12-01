@@ -93,6 +93,40 @@ float RtLight( sampler2D rtMask, sampler2D rtBounce, sampler2D rtRefl, float4 rt
 			spec = ssum / wsum;
 			valid = 1;
 		}
+		else
+		{
+			// None of the four lies on this surface. That happens all over small, curved or thin
+			// things (hair, glasses, a hat's rim) once a mask pixel covers several screen pixels,
+			// and leaving those pixels with the game's own flat light shows as bright blotches.
+			// Take the mask pixel nearest in depth among the sixteen around instead, as long as
+			// it is roughly at this surface's distance; only what the mask really does not
+			// contain keeps the game's light.
+			float bestD = 1e30f;
+			float2 bestTc = uv;
+			float3 bestM = float3( 1, 0, 1 );
+			for ( int j = -1; j < 3; j++ )
+			{
+				for ( int i = -1; i < 3; i++ )
+				{
+					float2 tc = ( base + float2( i, j ) + 0.5f ) * inv;
+					float3 m = tex2D( rtMask, tc ).xyz;
+					float dz = abs( m.y - eyeDist );
+					if ( dz < bestD )
+					{
+						bestD = dz;
+						bestTc = tc;
+						bestM = m;
+					}
+				}
+			}
+			if ( bestD <= 0.15f * eyeDist + 1.5f )
+			{
+				r = bestM;
+				bounce = tex2D( rtBounce, bestTc ).xyz;
+				spec = tex2D( rtRefl, bestTc ).xyz;
+				valid = 1;
+			}
+		}
 	}
 	if ( rtParams2.w < 0 )
 	{

@@ -613,6 +613,38 @@ void main()
         // pixel that skips keeps what the temporal pass accumulated (sky = -1 tells it so); a
         // pixel with no history to keep traces anyway.
         if (uGiRate.z > 0.0 && t > uGiRate.z && skyRays > 1) skyRays = (skyRays + 1) / 2;
+        // Contact shadow (characters): the worms come in as capsules (uCaps). How much of the
+        // sky each one hides from this point (cosine weighted, as a sphere of the capsule's
+        // radius at its nearest point would), fading out within uChar.w of its surface,
+        // darkens all of the point's sky light, twice over: stylised and free of noise, so
+        // the worms sit on the ground. Not on the characters themselves.
+        // It is worked out for every pixel every frame, before the sky rays: the part of it
+        // that dims the sun must not depend on whether this block traces sky rays this frame
+        // (uGiRate), or the patch under a worm breaks into a checkerboard of blocks.
+        float cs = 1.0, csKeep = 1.0;
+        // (Only with sky rays on, as before: with them off the tracer gives plain sun visibility.)
+        bool csOn = skyRays > 0 && uChar.z != 0.0 && uNCaps > 0 && (mats[2 * int(pLayer)].w < 0.5 || (mats[2 * int(pLayer)].w > 3.5 && mats[2 * int(pLayer)].w < 4.5));
+        if (csOn) {
+            for (int k = 0; k < 16; k++) {
+                if (k >= uNCaps) break;
+                mat4 cm = uCaps[k >> 1];
+                vec4 ca = (k & 1) == 0 ? cm[0] : cm[2];
+                vec3 cb = ((k & 1) == 0 ? cm[1] : cm[3]).xyz;
+                vec3 ab = cb - ca.xyz;
+                float h = clamp(dot(p - ca.xyz, ab) / max(dot(ab, ab), 1e-6), 0.0, 1.0);
+                vec3 v = ca.xyz + ab * h - p;
+                float dd = length(v), cr = ca.w;
+                // A point inside the capsule belongs to that worm (its goggles, hat, ...): skip.
+                float occ = dd <= cr ? 0.0 : clamp(dot(n, v / dd), 0.0, 1.0) * (cr * cr) / (dd * dd);
+                occ *= clamp(1.0 - (dd - cr) / uChar.w, 0.0, 1.0);
+                csKeep *= 1.0 - min(occ, 1.0);
+            }
+            cs = max(1.0 - uChar.z * min(2.0 * (1.0 - csKeep), 1.0), 0.0);
+            // Sky light is only a small share of the light on open ground, so the same
+            // blob also takes part of the sun away there: a soft dark patch where a worm
+            // touches the ground, as in an animated film (its true shadow is traced as before).
+            if (uChar.z > 0.0) vis *= mix(1.0, cs, 0.7);
+        }
         bool skipGi = false;
         if (skyRays > 0 && uGiRate.x > 1.5) {
             int rate = uGiRate.x > 3.0 ? 4 : 2;
@@ -659,36 +691,13 @@ void main()
             }
             sky = open / float(skyRays);
             bounce = lit / float(skyRays);
-            // Contact shadow (characters): the worms come in as capsules (uCaps). How much of the
-            // sky each one hides from this point (cosine weighted, as a sphere of the capsule's
-            // radius at its nearest point would), fading out within uChar.w of its surface,
-            // darkens all of the point's sky light, twice over: stylised and free of noise, so
-            // the worms sit on the ground. Not on the characters themselves.
-            if (uChar.z != 0.0 && uNCaps > 0 && (mats[2 * int(pLayer)].w < 0.5 || (mats[2 * int(pLayer)].w > 3.5 && mats[2 * int(pLayer)].w < 4.5))) {
-                float keep = 1.0;
-                for (int k = 0; k < 16; k++) {
-                    if (k >= uNCaps) break;
-                    mat4 cm = uCaps[k >> 1];
-                    vec4 ca = (k & 1) == 0 ? cm[0] : cm[2];
-                    vec3 cb = ((k & 1) == 0 ? cm[1] : cm[3]).xyz;
-                    vec3 ab = cb - ca.xyz;
-                    float h = clamp(dot(p - ca.xyz, ab) / max(dot(ab, ab), 1e-6), 0.0, 1.0);
-                    vec3 v = ca.xyz + ab * h - p;
-                    float dd = length(v), cr = ca.w;
-                    // A point inside the capsule belongs to that worm (its goggles, hat, ...): skip.
-                    float occ = dd <= cr ? 0.0 : clamp(dot(n, v / dd), 0.0, 1.0) * (cr * cr) / (dd * dd);
-                    occ *= clamp(1.0 - (dd - cr) / uChar.w, 0.0, 1.0);
-                    keep *= 1.0 - min(occ, 1.0);
-                }
-                float cs = max(1.0 - uChar.z * min(2.0 * (1.0 - keep), 1.0), 0.0);
+            // The contact shadow (worked out above, before the sky rays) darkens the sky light
+            // these rays just gathered.
+            if (csOn) {
                 sky *= cs;
                 bounce *= cs;
-                // Sky light is only a small share of the light on open ground, so the same
-                // blob also takes part of the sun away there: a soft dark patch where a worm
-                // touches the ground, as in an animated film (its true shadow is traced as before).
-                if (uChar.z > 0.0) vis *= mix(1.0, cs, 0.7);
                 if (uChar.z < 0.0)                  // debug view (contact_shadow < 0): the occlusion as red light
-                    bounce = vec3(1.0 - keep, 0.0, 0.0) * 2.0;
+                    bounce = vec3(1.0 - csKeep, 0.0, 0.0) * 2.0;
             }
         }
 
