@@ -2016,7 +2016,7 @@ static void read_settings(void)
     char line[128], name[32];
     float v, radius = 1.0f, scale = 1.0f, sky_reach = 80.0f, sky_strength = 0.7f, bounce = 0.0f, max_mp = 4.0f, accum = 0.95f;
     float gi_sky = 1.0f, gi_bounce = 0.7f, gi_tint = 0.5f, refl_strength = 1.0f;
-    int gi = 0, refl = 0, denoise = 3, spec = 0, gi_rate = 1, primary = 0, gi_res = 1;
+    int gi = 0, refl = 0, denoise = 3, spec = 0, gi_rate = 1, primary = 0, gi_res = 1, gpu_profile = 0, sun_probes = 0, trav_skip = 0;
     char word[16];
     float cl_strength = 0, cl_scale = 160.0f, cl_speed = 6.0f;      /* moss: cloud shadows */
     float gi_far = 0.0f;
@@ -2068,6 +2068,9 @@ static void read_settings(void)
         else if (!strcmp(name, "gi_rate")) gi_rate = (int)v;
         else if (!strcmp(name, "gi_res")) gi_res = (int)v;
         else if (!strcmp(name, "primary")) primary = v != 0;
+        else if (!strcmp(name, "gpu_profile")) gpu_profile = (int)v;
+        else if (!strcmp(name, "sun_probes")) sun_probes = (int)v;
+        else if (!strcmp(name, "trav_skip")) trav_skip = (int)v;
         else if (!strcmp(name, "cloud_shadows")) cl_strength = v;
         else if (!strcmp(name, "cloud_scale")) cl_scale = v;
         else if (!strcmp(name, "cloud_speed")) cl_speed = v;
@@ -2137,6 +2140,9 @@ static void read_settings(void)
     rt_set_gi_rate(gi_rate, gi_far);
     rt_set_gi_res(gi_res);
     rt_set_primary(primary);
+    rt_set_gpu_profile(gpu_profile);
+    rt_set_sun_probes(sun_probes);
+    rt_set_trav_skip(trav_skip);
     rt_set_clouds(cl_strength, cl_scale, cl_speed);
     rt_set_reflections(refl, refl_strength);
     rt_set_denoise(denoise);

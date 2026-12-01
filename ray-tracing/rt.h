@@ -128,6 +128,15 @@ void rt_set_gi(int on, float sky_gain, float bounce_gain, float tint);
 void rt_set_gi_rate(int rate, float far_dist);
 /* 2: sky and bounce rays at a quarter of the pixels, filled in along surfaces; 1: every pixel */
 void rt_set_gi_res(int res);
+/* gpu_profile = 1: GPU time of each tracer pass (trace, temporal, filter, indirect-light passes,
+   effects lights), logged as a mean every 120 frames. Off by default. */
+void rt_set_gpu_profile(int on);
+/* sun_probes = 1 or 2: where last frame's sun at the same surface was all lit or all shadowed,
+   that many probe rays decide if they agree (else the usual 4, then the full set). 0 = off (default). */
+void rt_set_sun_probes(int n);
+/* trav_skip = 1: nodes left on the traversal stack are dropped unvisited once a nearer hit is
+   known (closest-hit rays). 0 = off (default). */
+void rt_set_trav_skip(int on);
 void rt_set_clouds(float strength, float size, float speed);   /* moss: cloud shadows (strength 0 = off) */
 /* Trace what the sea mirrors, for the water shader; strength scales how reflective it is. */
 void rt_set_reflections(int on, float strength);

@@ -315,6 +315,10 @@ static struct {
     int gi_rate; float gi_far;                      /* cheaper indirect light: see rt_set_gi_rate */
     int gi_res;                                     /* 2: sky and bounce rays at a quarter of the pixels (gires_ready) */
     GLuint gprog; int g_failed; GLint g_eye, g_base, g_dx, g_dy, g_res, u_gi_res;
+    int gpu_profile;                                /* GPU time per pass (rt_set_gpu_profile) */
+    int sun_probes; GLint u_sun_cut;                /* fewer sun probes where history is uniform (rt_set_sun_probes) */
+    int trav_skip; GLint u_trav;                    /* drop stacked nodes beyond the nearest hit (rt_set_trav_skip) */
+    GLuint pq[5]; u32 pq_issued; int pq_pending; double pq_sum[5]; int pq_n;
     u32 gpu_node_cap, gpu_tri_cap;
     GLint u_eye, u_base, u_dx, u_dy, u_sun, u_params, u_counts;
     int query_pending;
@@ -2437,6 +2441,8 @@ static int load_program(void)
     R.u_gi = gl.GetUniformLocation(prog, "uGi");
     R.u_gi_rate = gl.GetUniformLocation(prog, "uGiRate");
     R.u_gi_res = gl.GetUniformLocation(prog, "uGiRes");
+    R.u_sun_cut = gl.GetUniformLocation(prog, "uSunCut");
+    R.u_trav = gl.GetUniformLocation(prog, "uTrav");
     R.u_cloud = gl.GetUniformLocation(prog, "uCloud");
     R.u_prev_vp = gl.GetUniformLocation(prog, "uPrevVP");
     R.u_prev_eye = gl.GetUniformLocation(prog, "uPrevEye");
@@ -2742,6 +2748,7 @@ static int ensure_gpu(void)
             gl.BindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
         }
         gl.GenQueries(1, &R.query);
+        gl.GenQueries(5, R.pq);
     }
     if (!R.prog || R.want_reload || lp_busy) {
         int had = R.prog != 0 && rt_stats.error != 2;
@@ -3081,7 +3088,7 @@ static int trace(struct cam *c)
     double iv[16], ivp[16], eye[3], base[3], px[3], py[3], sun[3], len;
     float vpm[16];
     u32 w, h;
-    int i, j, k;
+    int i, j, k, prof;
     double t0 = qpc_us();
 
     glGetIntegerv(GL_VIEWPORT, vp);
@@ -3154,6 +3161,8 @@ static int trace(struct cam *c)
         gl.Uniform4f(R.u_sky, (float)R.sky_rays, gi ? 1e30f : R.sky_dist, gi ? 2.0f : R.bounce > 0 ? 1.0f : 0.0f,
                      R.accum > 0 ? (float)(R.frame & 63) : 0.0f);
         gl.Uniform4f(R.u_gi_rate, 1.0f, 0.0f, 0.0f, 0.0f);    /* set again below when there is history */
+        gl.Uniform4f(R.u_sun_cut, hist ? (float)R.sun_probes : 0.0f, 0.0f, 0.0f, 0.0f);
+        gl.Uniform4f(R.u_trav, R.trav_skip ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f);
         {   /* moss: cloud shadows drift with the time (wrapped so the floats keep their precision) */
             double secs = qpc_us() * 1e-6, drift = R.cloud[2] * secs;
             drift -= floor(drift / 100000.0) * 100000.0;
@@ -3243,11 +3252,17 @@ static int trace(struct cam *c)
     }
     gl.BindImageTexture(2, c->gires ? c->tmp[0] : c->sky, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
     i = !R.query_pending && c == &R.cams[R.time_cam];
+    prof = R.gpu_profile && R.pq[0] && !R.pq_pending && c == &R.cams[R.time_cam];
+    if (prof) { i = 0; R.pq_issued = 0; }
+#define PQ_BEGIN(k) do { if (prof) { gl.BeginQuery(GL_TIME_ELAPSED, R.pq[k]); R.pq_issued |= 1u << (k); } } while (0)
+#define PQ_END() do { if (prof) gl.EndQuery(GL_TIME_ELAPSED); } while (0)
     if (i) gl.BeginQuery(GL_TIME_ELAPSED, R.query);     /* the raster pass below counts as the tracer's time */
     {
         /* primary = depth: the camera rays' hits from the id buffer drawn here (vis_draw) */
-        int vis = R.primary && vis_draw(c, vpm, w, h);
+        int vis;
         GLint act = 0, prev = 0;
+        PQ_BEGIN(0);                    /* the profile's trace time includes the raster pass, as the total does */
+        vis = R.primary && vis_draw(c, vpm, w, h);
         gl.Uniform1i(R.u_primary, vis);
         gl.Uniform1i(R.u_vis, 12);
         glGetIntegerv(GL_ACTIVE_TEXTURE, &act);
@@ -3259,6 +3274,7 @@ static int trace(struct cam *c)
             u32 hw = (((w + 1) / 2) + 7) & ~7u, hh = (((h + 1) / 2) + 7) & ~7u;
             gl.DispatchCompute(2 * hw / 8, 2 * hh / 8, 1);
         } else gl.DispatchCompute((w + 7) / 8, (h + 7) / 8, 1);
+        PQ_END();
         if (vis) {
             gl.ActiveTexture(GL_TEXTURE0 + 12);
             glBindTexture(GL_TEXTURE_2D, (GLuint)prev);
@@ -3308,7 +3324,9 @@ static int trace(struct cam *c)
         gl.BindImageTexture(0, c->acc[nxt], 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
         gl.BindImageTexture(3, c->mom[nxt], 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
         gl.BindImageTexture(7, c->tmp[0], 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
+        PQ_BEGIN(1);
         gl.DispatchCompute((w + 7) / 8, (h + 7) / 8, 1);
+        PQ_END();
         /* 2. Sun and sky visibility: a small blur along surfaces. */
         gl.MemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
         gl.UseProgram(R.fprog);
@@ -3317,12 +3335,15 @@ static int trace(struct cam *c)
         gl.BindImageTexture(2, c->acc[nxt], 0, GL_FALSE, 0, GL_READ_ONLY, GL_RGBA16F);
         gl.BindImageTexture(4, c->mom[nxt], 0, GL_FALSE, 0, GL_READ_ONLY, GL_RGBA16F);
         gl.BindImageTexture(0, c->mask[nxt], 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
+        PQ_BEGIN(2);
         gl.DispatchCompute((w + 7) / 8, (h + 7) / 8, 1);
+        PQ_END();
         /* 3. Indirect light: several passes, each reaching twice as far, steered by the variance. */
         if (passes > 0) {
             gl.UseProgram(R.aprog);
             RAYS(R.a_eye, R.a_base, R.a_dx, R.a_dy);
             from = c->tmp[0];
+            PQ_BEGIN(3);
             for (it = 0; it < passes; it++) {
                 to = it == passes - 1 ? c->bounce[nxt] : c->tmp[(it + 1) & 1];
                 gl.MemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
@@ -3332,6 +3353,7 @@ static int trace(struct cam *c)
                 gl.DispatchCompute((w + 7) / 8, (h + 7) / 8, 1);
                 from = to;
             }
+            PQ_END();
             if (c->gi) {
                 /* Light from effects (fx.c): shadow rays to the brightest, added to the indirect light. */
                 struct fx_view fv;
@@ -3343,7 +3365,9 @@ static int trace(struct cam *c)
                 memcpy(fv.prev_vp, c->prev_vp, 64); memcpy(fv.prev_eye, c->prev_eye, 12);
                 fv.tlas_count = R.tlas_count; fv.frame = R.frame; fv.main_prog = R.prog;
                 fv.defines = R.big_stacks ? "#define MESH_STACK 56\n#define TOP_STACK 32\n" : "";
+                PQ_BEGIN(4);
                 fx_trace(&fv);
+                PQ_END();
             }
         }
 #undef RAYS
@@ -3356,6 +3380,9 @@ static int trace(struct cam *c)
         c->hist_frame = R.frame;
     }
     if (i) { gl.EndQuery(GL_TIME_ELAPSED); R.query_pending = 1; }
+    if (prof) R.pq_pending = 1;
+#undef PQ_BEGIN
+#undef PQ_END
     if (c->tex_bound) {                     /* texture units as the game left them */
         gl.ActiveTexture(GL_TEXTURE0 + 11);
         glBindTexture(GL_TEXTURE_2D, c->tex_restore[2]);
@@ -3461,6 +3488,28 @@ void rt_frame_end(void)
             gl.GetQueryObjectuiv(R.query, GL_QUERY_RESULT, &ns);
             rt_stats.trace_gpu_us = ns / 1000;
             R.query_pending = 0;
+        }
+    }
+    if (R.pq_pending && gl_state > 0) {
+        GLuint avail = 1, ns = 0, k, last = 0;
+        for (k = 0; k < 5; k++) if (R.pq_issued & (1u << k)) last = k;
+        gl.GetQueryObjectuiv(R.pq[last], GL_QUERY_RESULT_AVAILABLE, &avail);
+        if (avail) {
+            double total = 0;
+            for (k = 0; k < 5; k++) {
+                if (!(R.pq_issued & (1u << k))) continue;
+                gl.GetQueryObjectuiv(R.pq[k], GL_QUERY_RESULT, &ns);
+                R.pq_sum[k] += ns / 1000.0; total += ns / 1000.0;
+            }
+            rt_stats.trace_gpu_us = (u32)total;
+            R.pq_pending = 0;
+            if (++R.pq_n == 120) {
+                rt_log("rt: GPU per pass, mean of 120 frames: trace %.2f ms, temporal %.2f, filter %.2f, indirect-light passes %.2f, "
+                       "effects lights %.2f; total %.2f ms (mask %ux%u)", R.pq_sum[0] / 120e3, R.pq_sum[1] / 120e3, R.pq_sum[2] / 120e3,
+                       R.pq_sum[3] / 120e3, R.pq_sum[4] / 120e3,
+                       (R.pq_sum[0] + R.pq_sum[1] + R.pq_sum[2] + R.pq_sum[3] + R.pq_sum[4]) / 120e3, rt_stats.mask_w, rt_stats.mask_h);
+                memset(R.pq_sum, 0, sizeof R.pq_sum); R.pq_n = 0;
+            }
         }
     }
     R.p_total += R.f_collect_us;
@@ -3644,6 +3693,22 @@ void rt_set_gi_res(int res)
     res = res >= 2 ? 2 : 1;
     if (res != R.gi_res && R.gi_res) rt_log("rt: gi_res = %d", res);
     R.gi_res = res;
+}
+
+void rt_set_trav_skip(int on)
+{
+    R.trav_skip = on != 0;
+}
+
+void rt_set_sun_probes(int n)
+{
+    R.sun_probes = n >= 2 ? 2 : n >= 1 ? 1 : 0;
+}
+
+void rt_set_gpu_profile(int on)
+{
+    if (!on) R.pq_pending = 0;
+    R.gpu_profile = on != 0;
 }
 
 void rt_set_gi_rate(int rate, float far_dist)
@@ -3838,6 +3903,8 @@ void rt_shutdown(void)
         del_bufs(8, b);
     }
     if (del_queries && R.query) del_queries(1, &R.query);
+    if (del_queries && R.pq[0]) del_queries(5, R.pq);
+    memset(R.pq, 0, sizeof R.pq); R.pq_pending = 0;
     fx_shutdown();
     for (i = 0; i < MAX_CAMS; i++) {
         struct cam *c = &R.cams[i];
