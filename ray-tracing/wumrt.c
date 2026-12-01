@@ -146,6 +146,7 @@ struct prog {
     void *p_rt_wind;                 /* terrain fragment programs: wind and colour patches on the grass */
     void *p_rt_water;                /* the sea's fragment program: stylised water (water_style) and the sun */
     void *p_rt_blade;                /* terrain fragment programs: backlit blades (characters stream) */
+    void *p_rt_shore[5];             /* terrain fragment programs: world x/y/z planes and the shore settings (water stream) */
     void *p_mvp, *p_mv, *p_campos;   /* the sea's vertex program: its combined matrices and camera position */
 };
 static struct prog progs[MAXPROG];
@@ -169,6 +170,10 @@ static void *(__cdecl *p_cgGetNamedParameter)(void *, const char *);
 #define MAX_RT_PARAMS 1024
 static void *rt_param_handles[MAX_RT_PARAMS];
 static float water_style;   /* stylised sea in water.cg: depth colour, shore foam, sun glints (0 = off) */
+/* Where the sea meets the land (Landscape.cg RtShore): wet darker band, foam line riding the
+   waves, soft reflection on the wet band, sheen on wet rock, caustics on the shallow seabed. */
+static float shore_wet, shore_foam, shore_gloss, shore_sheen, caustics;
+static float wind_time(void);
 static int n_rt_param_handles;
 static void *(__cdecl *real_cgGetFirstParameter)(void *, int);
 static void *(__cdecl *real_cgGetNextParameter)(void *);
@@ -270,6 +275,11 @@ static void setup_program(struct prog *p, const struct cg_record *r)
             if (!p->p_rt_smoke[1] || !p->p_rt_smoke[2] || !p->p_rt_smoke[3]) p->p_rt_smoke[0] = NULL;
             p->p_rt_water = p_cgGetNamedParameter(h, "rtWater");
             p->p_rt_blade = p_cgGetNamedParameter(h, "rtBlade");
+            p->p_rt_shore[0] = p_cgGetNamedParameter(h, "rtShoreX");
+            p->p_rt_shore[1] = p_cgGetNamedParameter(h, "rtShoreY");
+            p->p_rt_shore[2] = p_cgGetNamedParameter(h, "rtShoreZ");
+            p->p_rt_shore[3] = p_cgGetNamedParameter(h, "rtShore");
+            p->p_rt_shore[4] = p_cgGetNamedParameter(h, "rtShore2");
             {
                 static const char *sky_names[6] = { "rtSky", "rtSkyR", "rtSkyU", "rtSkyF", "rtSkySun", "rtSkySunCol" };
                 int k;
@@ -286,7 +296,7 @@ static void setup_program(struct prog *p, const struct cg_record *r)
 /* Hide this program's extra uniforms from the engine's parameter walks. */
 static void add_rt_params(const struct prog *p)
 {
-    void *h[26];
+    void *h[31];
     int i;
     h[8] = p->p_rt_char; h[9] = p->p_rt_char2;
     h[0] = p->p_rt_normal; h[1] = p->p_rt_params3; h[2] = p->p_rt_refl; h[3] = p->p_rt_bounce;
@@ -295,7 +305,8 @@ static void add_rt_params(const struct prog *p)
     h[14] = p->p_rt_smoke[0]; h[15] = p->p_rt_smoke[1]; h[16] = p->p_rt_smoke[2]; h[17] = p->p_rt_smoke[3];
     h[18] = p->p_rt_smoke[4]; h[19] = p->p_rt_smoke[5];
     for (i = 0; i < 6; i++) h[20 + i] = p->p_sky[i];
-    for (i = 0; i < 26; i++)
+    for (i = 0; i < 5; i++) h[26 + i] = p->p_rt_shore[i];
+    for (i = 0; i < 31; i++)
         if (h[i] && n_rt_param_handles < MAX_RT_PARAMS) rt_param_handles[n_rt_param_handles++] = h[i];
 }
 
@@ -1483,6 +1494,22 @@ static void before_draw(u32 kind, GLenum mode, u32 first, u32 count, GLenum ityp
                 if (fp->p_rt_relief)
                     real_cgGLSetParameter4f(fp->p_rt_relief, nm ? 0.04f * relief_depth : 0.0f, relief_shadow, edges_strength, edges_radius);
             }
+            if (fp->p_rt_shore[1] && fp->p_rt_shore[4]) {
+                /* Shore (water stream): planes that give, from the eye-space position the shader
+                   has (point -> eye), the world x, the height above the sea and the world z:
+                   value = w - dot(inPos, xyz), from the view matrix's rows (row vectors). */
+                float wy = 0, on = shore_wet + shore_foam + shore_gloss + shore_sheen + caustics;
+                int sea = rt_water_height(&wy) && (vp->have & 2) && on > 0;
+                const float *m = vp->view;
+                int r;
+                for (r = 0; r < 3 && sea; r++) {
+                    const float *a = m + 4 * r;     /* world axis r in eye space */
+                    float w = -(a[0] * m[12] + a[1] * m[13] + a[2] * m[14]) - (r == 1 ? wy : 0.0f);
+                    if (fp->p_rt_shore[r]) real_cgGLSetParameter4f(fp->p_rt_shore[r], a[0], a[1], a[2], w);
+                }
+                if (fp->p_rt_shore[3]) real_cgGLSetParameter4f(fp->p_rt_shore[3], wind_time(), shore_wet, shore_foam, shore_gloss);
+                real_cgGLSetParameter4f(fp->p_rt_shore[4], shore_sheen, caustics, sea ? 1.0f : 0.0f, 0);
+            }
             if (fp->p_rt_refl) {
                 GLuint rtex = rt_last_reflection();
                 real_cgGLSetTextureParameter(fp->p_rt_refl, rtex ? rtex : btex);
@@ -1995,7 +2022,7 @@ static void read_settings(void)
     float gi_far = 0.0f;
     float spec_strength = 1.0f, bump = 0.0f, clearcoat = 0.0f;
     int smooth = 1, shells = 0, ftimer = 0, hud = 0;
-    float wstyle = 0;
+    float wstyle = 0, sh5[5] = { 0, 0, 0, 0, 0 };
     float sh_height = 3.5f, sh_density = 0.3f, sh_width = 0.45f;
     int sh_shadow = 0;
     float gr_wind = 0, gr_patches = 0, mr = 0;
@@ -2065,6 +2092,11 @@ static void read_settings(void)
         else if (!strcmp(name, "frame_timer")) ftimer = v != 0;
         else if (!strcmp(name, "hide_hud")) hud = (int)v;
         else if (!strcmp(name, "water_style")) wstyle = v;
+        else if (!strcmp(name, "shore_wet")) sh5[0] = v;
+        else if (!strcmp(name, "shore_foam")) sh5[1] = v;
+        else if (!strcmp(name, "shore_gloss")) sh5[2] = v;
+        else if (!strcmp(name, "shore_sheen")) sh5[3] = v;
+        else if (!strcmp(name, "caustics")) sh5[4] = v;
         else if (!strcmp(name, "scatter")) scatter = v != 0;
         else if (!strcmp(name, "scatter_density")) sc_density = v;
         else if (!strcmp(name, "scatter_size")) sc_size = v;
@@ -2123,6 +2155,7 @@ static void read_settings(void)
     if (hud != hide_hud) hud_logged = 0;
     hide_hud = hud;
     water_style = wstyle;
+    shore_wet = sh5[0]; shore_foam = sh5[1]; shore_gloss = sh5[2]; shore_sheen = sh5[3]; caustics = sh5[4];
     scatter_on = scatter;
     relief_depth = rl_depth;
     relief_shadow = rl_shadow;

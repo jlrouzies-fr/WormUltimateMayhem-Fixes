@@ -3606,6 +3606,12 @@ void rt_set_light(const float *sun_rgb, const float *ambient_rgb)
     R.light_frame = R.frame;
 }
 
+int rt_water_height(float *y)
+{
+    *y = R.water_y;
+    return R.enabled && R.frame - R.water_frame < 8;
+}
+
 void rt_water_sun(float *s)
 {
     s[0] = R.water_sun[0]; s[1] = R.water_sun[1]; s[2] = R.water_sun[2];

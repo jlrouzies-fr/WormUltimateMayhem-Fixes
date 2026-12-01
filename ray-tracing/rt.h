@@ -194,6 +194,8 @@ void rt_set_light(const float *sun_rgb, const float *ambient_rgb);
 void rt_set_water(float height);
 /* The direction towards the sun the tracer used last (for the sea's glints). */
 void rt_water_sun(float *s);
+/* The sea plane's height, and whether the sea was drawn in the last frames (shore effects). */
+int rt_water_height(float *y);
 /* Size (bounding-box diagonal, object space) of the vertex buffer a draw uses; 0 if unknown. */
 float rt_mesh_extent(const struct rt_draw *d);
 /* The sky is copied into six square views around the camera by drawing the game's own sky

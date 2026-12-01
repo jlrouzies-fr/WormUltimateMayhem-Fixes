@@ -941,6 +941,126 @@ rep("\ttexCol.rgb *= rtShellShade;\n",
 p.write_text(s, encoding="latin1", newline="")
 # ---- end edges ----
 
+# ---- shore (stream "water"): where the sea meets the land -----------------------------------
+# rtShoreX/Y/Z give the world x, the height above the sea and the world z from the eye-space
+# position (value = w - dot(inPos, xyz)); rtShore = (time, wet band, foam line, soft reflection
+# on the wet band), rtShore2 = (sheen on wet rock, caustics, 1 when the sea is there, 0). Each
+# strength 0 = off (wumrt.ini shore_wet, shore_foam, shore_gloss, shore_sheen, caustics).
+# Chunky, world-anchored shapes; the waves are a slow swash running up and down the beach.
+# Fixed-size loops only.
+SHORE_HELPER = r"""
+// --- wumrt shore: wet band, foam line, wet sheen, caustics ----------------------------------
+float RtShoreHash( float2 p )
+{
+	return frac( sin( dot( p, float2( 127.1f, 311.7f ) ) ) * 43758.5453f );
+}
+float RtShoreNoise( float2 p )
+{
+	float2 i = floor( p );
+	float2 f = frac( p );
+	f = f * f * ( 3 - 2 * f );
+	return lerp( lerp( RtShoreHash( i ), RtShoreHash( i + float2( 1, 0 ) ), f.x ),
+	             lerp( RtShoreHash( i + float2( 0, 1 ) ), RtShoreHash( i + float2( 1, 1 ) ), f.x ), f.y );
+}
+// Soft caustic web (bright lines where light focuses), 0..1; four fixed iterations
+float RtCaustic( float2 q, float t )
+{
+	float2 p = q - 6.2831853f * floor( q / 6.2831853f ) - 250.0f;     // tiles every 2 pi, also below 0
+	float2 i = p;
+	float c = 1;
+	for ( int k = 0; k < 4; k++ )
+	{
+		float tt = t * ( 1 - 3.5f / ( k + 1 ) );
+		i = p + float2( cos( tt - i.x ) + sin( tt + i.y ), sin( tt - i.y ) + cos( tt + i.x ) );
+		c += 1 / length( float2( p.x / ( sin( i.x + tt ) / 0.005f ), p.y / ( cos( i.y + tt ) / 0.005f ) ) );
+	}
+	c = 1.17f - pow( c / 4, 1.4f );
+	return saturate( pow( abs( c ), 6.0f ) );
+}
+void RtShore( float4 sx, float4 sy, float4 sz, float4 s1, float4 s2, float3 pos, float3 nIn, float3 n, float3 v,
+              float3 l, float sun, float3 amb, float3 sunCol, inout float3 tex, inout float3 add )
+{
+	if ( s2.z < 0.5f )
+		return;
+	float h = sy.w - dot( pos, sy.xyz );                 // height above the sea
+	if ( h > 14.0f || h < -30.0f )
+		return;
+	float2 w = float2( sx.w - dot( pos, sx.xyz ), sz.w - dot( pos, sz.xyz ) );
+	float t = s1.x;
+	float3 ng = normalize( nIn );
+	float up = dot( ng, sy.xyz );                        // 1 flat ground, 0 wall
+	// Waves: the waterline runs up and down the beach, the phase travelling along the shore
+	float ph = dot( w, float2( 0.013f, 0.009f ) ) + 0.5f * RtShoreNoise( w * 0.02f );
+	float swash = 0.6f + 1.4f * sin( t * 0.8f + ph * 6.2831f ) + 0.5f * sin( t * 1.9f + ph * 9.0f + 1.3f );
+	float nz = RtShoreNoise( w * 0.09f );                // big soft blotches
+	// Wet band: ragged top 1.5 to 3.5 units above the sea, plus what the waves reach
+	float wetTop = 1.5f + 2.0f * nz + max( swash, 0 ) * 1.2f;
+	float wet = saturate( ( wetTop - h ) / 1.0f );
+	// on walls the spray reaches higher
+	float rock = saturate( ( 0.65f - up ) * 3 );
+	wet = max( wet, rock * saturate( ( wetTop + 3.0f - h ) / 2.0f ) );
+	float k = saturate( s1.y );
+	if ( s1.y > 0 )
+		tex = lerp( tex, pow( max( tex, 0 ), 1.6f ) * 0.8f, wet * k );
+	// Foam line riding the swash: a thin, broken band just above the moving waterline
+	float foam = 0;
+	if ( s1.z > 0 )
+	{
+		float edge = h - swash;
+		float bandF = saturate( 1 - abs( edge - 0.6f ) / 1.1f );
+		float brk = RtShoreNoise( w * 0.1f + float2( t * 0.15f, -t * 0.1f ) );
+		foam = smoothstep( 0.35f, 0.6f, bandF * ( 0.55f + 0.7f * brk ) );
+		// a second, fainter line left behind where the last wave reached
+		float back = saturate( 1 - abs( h - 2.2f - 0.8f * nz ) / 0.5f ) * saturate( brk * 2 - 0.9f );
+		foam = max( foam, back * 0.55f ) * saturate( s1.z );
+		tex = lerp( tex, float3( 0.95f, 0.97f, 1.0f ), foam );
+		// foam is bright even in shade (it scatters the sky and the sun through itself)
+		add += foam * ( amb * 0.9f + sunCol * 0.25f );
+	}
+	float3 hv = normalize( l + v );
+	float fres = 1 - saturate( dot( ng, v ) );
+	fres = 0.04f + 0.96f * fres * fres * fres * fres * fres;
+	// Soft reflection on wet flat ground: the sky (traced sky light) and a broad sun highlight
+	if ( s1.w > 0 )
+	{
+		float g = wet * ( 1 - rock ) * ( 1 - foam ) * saturate( s1.w );
+		add += g * ( fres * amb * 1.6f + sunCol * sun * 0.6f * pow( saturate( dot( ng, hv ) ), 60.0f ) );
+	}
+	// Sheen on wet rock: a tighter highlight that follows the rock's bumps
+	if ( s2.x > 0 )
+	{
+		float g = wet * rock * ( 1 - foam ) * saturate( s2.x );
+		add += g * ( fres * amb * 1.2f + sunCol * sun * 1.4f * pow( saturate( dot( n, hv ) ), 45.0f ) );
+		tex *= 1 - 0.12f * g;
+	}
+	// Caustics on the shallow seabed: sunlight focused by the waves, fading with depth
+	if ( s2.y > 0 && h < 0 )
+	{
+		float d = -h;
+		float fade = saturate( d / 0.6f ) * saturate( 1 - d / 22.0f );
+		float c = RtCaustic( w * 0.07f, t * 0.6f );
+		add += tex * sunCol * ( sun * c * fade * 3.0f * saturate( s2.y ) * saturate( up * 1.5f ) );
+	}
+}
+"""
+p = cg / "Landscape.cg"
+s = p.read_text(encoding="latin1")
+rep("\n// If we're in shadow, return zero, otherwise return 1\n", SHORE_HELPER + "\n// If we're in shadow, return zero, otherwise return 1\n")
+SHORE_UNIFORMS = ("\t\t\t\t\t\tuniform float4 rtShoreX,\n\t\t\t\t\t\tuniform float4 rtShoreY,\n\t\t\t\t\t\tuniform float4 rtShoreZ,\n"
+                  "\t\t\t\t\t\tuniform float4 rtShore,\n\t\t\t\t\t\tuniform float4 rtShore2,\n")
+n = s.count("\t\t\t\t\t\tuniform float4 rtBlade,\n")
+assert n == 2, n
+s = s.replace("\t\t\t\t\t\tuniform float4 rtBlade,\n", "\t\t\t\t\t\tuniform float4 rtBlade,\n" + SHORE_UNIFORMS)
+rep("rtShell, rtWind, rtBlade, inTexCoord0, inPos, inNormal,",
+    "rtShell, rtWind, rtBlade, rtShoreX, rtShoreY, rtShoreZ, rtShore, rtShore2, inTexCoord0, inPos, inNormal,")
+# the RtShore call goes right before the terrain fragment's final colour
+at = s.index("\n}\n\n// This function is used during the lighting pass")
+at = s.rindex("\n    outCol = ", 0, at) + 1
+s = (s[:at] + "\tRtShore( rtShoreX, rtShoreY, rtShoreZ, rtShore, rtShore2, inPos, inNormal, n, v, normalize( -inLightVector ), fShadowScale,\n"
+     "\t\trtAmbient, globalDiffuse, texCol.rgb, additiveCol );\n" + s[at:])
+p.write_text(s, encoding="latin1", newline="")
+# ---- end shore ----
+
 # ---- water.cg: the sea mirrors what the tracer found ----
 p = cg / "water.cg"
 if p.exists():

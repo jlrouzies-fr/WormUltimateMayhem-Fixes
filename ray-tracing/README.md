@@ -1522,6 +1522,30 @@ run, so how the band looks on real cuts is not verified yet.
   soften it a little. Not fixed: it needs the tracer to afford a higher resolution, or a
   resolution-aware filter.
 
+## Shore
+
+Where the sea meets the land, five settings in `wumrt.ini`, each 0 (off) by default, strength
+0..1. They work on the game's own light blue sea (`water_style` stays 0) and only change the
+terrain (`Landscape.cg`, `RtShore` from `patch_shaders.py`):
+
+```
+shore_wet = 0     # a band of wet, darker sand just above the sea, with a ragged top; reaches higher where waves run up
+shore_foam = 0    # a thin, broken foam line riding the waves up and down the beach, plus a faint line where the last wave reached
+shore_gloss = 0   # soft reflection on the wet band: sky light by Fresnel and a broad sun highlight
+shore_sheen = 0   # wet-look sheen on rock (steep terrain) near the waterline, following its bumps
+caustics = 0      # moving caustic light on the seabed under shallow water (fades out by about 22 units deep)
+```
+
+How: at each traced terrain draw `wumrt.c` gives the shader three planes from the view matrix
+(`rtShoreX/Y/Z`), so that from the eye-space position it already has it gets the world x and z and
+the height above the sea plane (`rt_water_height()`, the height the tracer uses for the sea).
+`rtShore` = (time, wet, foam, gloss), `rtShore2` = (sheen, caustics, sea present). The waves are a
+slow swash, about +-1.5 units, whose phase travels along the shore; the shapes are big soft value
+noise in world space (chunky, not fine). Caustics are a fixed four-step pattern, lit by the traced
+sun at the seabed, and only show where the game's see-through sea lets the seabed be seen. Rock is
+terrain steeper than about 50 degrees. A worm is about 15 units tall: the wet band reaches 3.5 to
+6 units above the sea.
+
 ## Known limits
 
 - Scattered objects: only on levels whose terrain textures are labelled (Apple Core Island so
