@@ -485,11 +485,19 @@ void main()
 #else
 
 // gi_res = 2 (rt_core.c): indirect light at a quarter of the pixels. The threads are laid out
-// so that each workgroup (and so each warp) covers one of the four 2 x 2 parity grids; only
-// the grid of this frame (uGiRes.yz, in turn) traces sky and bounce rays, the other pixels
-// write sky = -4 and wumrt_gires.comp fills them from their neighbours on that grid. The worms'
-// contact shadow is applied there too, per pixel, so the tracer hands it over in uCsOut.
-uniform vec4 uGiRes;                    // x = 1 or 2, yz = this frame's grid (0 or 1 each)
+// so that each workgroup (and so each warp) covers one of the four 2 x 2 parity grids of a
+// 16 x 16 pixel tile; each frame one grid per tile traces sky and bounce rays, in the order
+// (0,0) (1,1) (1,0) (0,1), every tile at its own point in that cycle (giGrid), so the screen
+// does not pulse on a 4-frame beat. The other pixels write sky = -4 and wumrt_gires.comp
+// fills them from traced neighbours. The worms' contact shadow is applied there too, per
+// pixel, so the tracer hands it over in uCsOut.
+uniform vec4 uGiRes;                    // x = 1 or 2, y = frame number (mod 4)
+ivec2 giGrid(ivec2 tile)
+{
+    uint h = (uint(tile.x) * 0x9E3779B1u) ^ (uint(tile.y) * 0x85EBCA77u);
+    int step = (int(uGiRes.y) + int(h >> 30)) & 3;
+    return step == 0 ? ivec2(0, 0) : step == 1 ? ivec2(1, 1) : step == 2 ? ivec2(1, 0) : ivec2(0, 1);
+}
 layout(r16f, binding = 7) uniform writeonly image2D uCsOut;
 uniform int uPrimary;                   // 1: the camera ray's hit comes from the id buffer (primary = depth)
 uniform usampler2D uVis;                // that buffer (rt_core.c, vis_draw): x = instance + 1 (0 = nothing), y = triangle
@@ -566,7 +574,7 @@ void main()
         ivec2 half8 = (((size + 1) / 2) + 7) & ~7;      // threads per grid, whole workgroups
         ivec2 q = tid / half8;
         pix = 2 * (tid - q * half8) + q;
-        lattice = q == ivec2(uGiRes.yz);
+        lattice = q == giGrid((tid - q * half8) >> 3);
     }
     if (pix.x >= size.x || pix.y >= size.y) return;
     float csOut = 1.0;

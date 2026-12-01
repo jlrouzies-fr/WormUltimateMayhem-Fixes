@@ -18,7 +18,8 @@ layout(rgba16f, binding = 3) uniform writeonly image2D uMom;        // x, y = me
 layout(rgba16f, binding = 7) uniform writeonly image2D uVar;        // indirect light, and the variance left in it (for the filter passes)
 
 uniform vec3 uEye, uBase, uDx, uDy;     // ray through pixel (x, y): uBase + x*uDx + y*uDy - uEye
-uniform vec4 uHist;                     // x = smallest share the new frame gets, y = 1 if last frame's images can be used, z = smallest share for the sun
+uniform vec4 uHist;                     // x = smallest share the new frame gets, y = 1 if last frame's images can be used, z = smallest share for the sun,
+                                        // w = share of that a filled value gets (gi_res = 2, see wumrt_gires.comp)
 uniform mat4 uPrevVP;                   // last frame's view * projection
 uniform vec3 uPrevEye;
 
@@ -38,6 +39,9 @@ void main()
     // The tracer only skips where it found history, so the fallback below is for safety.
     bool skipped = cur.x < -0.5;
     if (skipped) cur = vec4(1.0, 0.0, 0.0, 0.0);
+    // gi_res = 2: filled in from neighbours (sky + 2), a weaker sample than one traced here.
+    bool filled = cur.x > 1.5;
+    if (filled) cur.x -= 2.0;
     float lum = dot(cur.yzw, LUM);
     float frames = 0.0, sun = c.x;
     vec4 result = cur;
@@ -70,6 +74,7 @@ void main()
                 msum /= wsum;
                 frames = msum.w;
                 float share = skipped ? 0.0 : max(1.0 / (frames + 1.0), uHist.x);
+                if (filled) share *= uHist.w;
                 result = mix(sum / wsum, cur, share);
                 mom = mix(msum.xy, mom, share);
                 // The sun's shadow moves with whatever casts it, and nothing here knows how

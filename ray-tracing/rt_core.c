@@ -314,7 +314,8 @@ static struct {
     GLint u_cloud; float cloud[3];                 /* moss: cloud shadows: strength, size, speed (rt_set_clouds) */
     int gi_rate; float gi_far;                      /* cheaper indirect light: see rt_set_gi_rate */
     int gi_res;                                     /* 2: sky and bounce rays at a quarter of the pixels (gires_ready) */
-    GLuint gprog; int g_failed; GLint g_eye, g_base, g_dx, g_dy, g_res, u_gi_res;
+    GLuint gprog; int g_failed; GLint g_eye, g_base, g_dx, g_dy, u_gi_res;
+    float gi_fill;                                  /* gi_res = 2: share of a traced sample a filled value gets in the temporal pass */
     u32 gpu_node_cap, gpu_tri_cap;
     GLint u_eye, u_base, u_dx, u_dy, u_sun, u_params, u_counts;
     int query_pending;
@@ -3061,7 +3062,6 @@ static int gires_ready(struct cam *c, u32 w, u32 h)
         R.g_base = gl.GetUniformLocation(R.gprog, "uBase");
         R.g_dx = gl.GetUniformLocation(R.gprog, "uDx");
         R.g_dy = gl.GetUniformLocation(R.gprog, "uDy");
-        R.g_res = gl.GetUniformLocation(R.gprog, "uGiRes");
         rt_log("rt: gi_res = 2: fill pass ready");
     }
     if (!R.gprog) return 0;
@@ -3238,7 +3238,7 @@ static int trace(struct cam *c)
            pass below makes the sky image from it. */
         int res2 = R.gi_res == 2 && R.sky_rays > 0 && gires_ready(c, w, h);
         c->gires = res2;
-        gl.Uniform4f(R.u_gi_res, res2 ? 2.0f : 1.0f, (float)(R.frame & 1), (float)((R.frame >> 1) & 1), 0.0f);
+        gl.Uniform4f(R.u_gi_res, res2 ? 2.0f : 1.0f, (float)(R.frame & 3), 0.0f, 0.0f);
         if (res2) gl.BindImageTexture(7, c->cs, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R16F);
     }
     gl.BindImageTexture(2, c->gires ? c->tmp[0] : c->sky, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
@@ -3273,7 +3273,6 @@ static int trace(struct cam *c)
         gl.Uniform3f(R.g_base, (float)base[0], (float)base[1], (float)base[2]);
         gl.Uniform3f(R.g_dx, (float)(px[0] - base[0]), (float)(px[1] - base[1]), (float)(px[2] - base[2]));
         gl.Uniform3f(R.g_dy, (float)(py[0] - base[0]), (float)(py[1] - base[1]), (float)(py[2] - base[2]));
-        gl.Uniform4f(R.g_res, 2.0f, (float)(R.frame & 1), (float)((R.frame >> 1) & 1), 0.0f);
         gl.BindImageTexture(0, c->sky, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
         gl.BindImageTexture(1, c->tmp[0], 0, GL_FALSE, 0, GL_READ_ONLY, GL_RGBA16F);
         gl.BindImageTexture(2, c->raw, 0, GL_FALSE, 0, GL_READ_ONLY, GL_RGBA16F);
@@ -3297,7 +3296,7 @@ static int trace(struct cam *c)
         gl.MemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
         gl.UseProgram(R.tprog);
         RAYS(R.t_eye, R.t_base, R.t_dx, R.t_dy);
-        gl.Uniform4f(R.t_hist, 1.0f - R.accum, hist ? 1.0f : 0.0f, R.accum > 0 ? 0.2f : 1.0f, 0.0f);
+        gl.Uniform4f(R.t_hist, 1.0f - R.accum, hist ? 1.0f : 0.0f, R.accum > 0 ? 0.2f : 1.0f, c->gires ? R.gi_fill : 1.0f);
         gl.UniformMatrix4fv(R.t_prev_vp, 1, GL_FALSE, c->prev_vp);
         gl.Uniform3f(R.t_prev_eye, c->prev_eye[0], c->prev_eye[1], c->prev_eye[2]);
         gl.BindImageTexture(1, c->raw, 0, GL_FALSE, 0, GL_READ_ONLY, GL_RGBA16F);
@@ -3639,8 +3638,9 @@ void rt_set_clouds(float strength, float size, float speed)
     R.cloud[2] = speed;
 }
 
-void rt_set_gi_res(int res)
+void rt_set_gi_res(int res, float fill)
 {
+    R.gi_fill = fill < 0.0f ? 0.0f : fill > 1.0f ? 1.0f : fill;
     res = res >= 2 ? 2 : 1;
     if (res != R.gi_res && R.gi_res) rt_log("rt: gi_res = %d", res);
     R.gi_res = res;
