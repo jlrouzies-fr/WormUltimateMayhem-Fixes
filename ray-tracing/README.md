@@ -197,6 +197,11 @@ shell_shadow = 0      # 1 = the blades shade each other and the ground from the 
 grass_wind = 0        # wind sway of the shells and the border tufts (0 = still, 1 = gentle)
 grass_patches = 0     # painted colour patches over the grass (0 = one flat green, 1 = full)
 moss_rock = 0         # short moss cushions on up-facing rock (0 = off)
+shell_foot = 0        # 1 = a blade takes the traced light at its own foot (stops shadows flickering on the grass)
+flowers = 0           # chunky flower clusters on grass (density, 0 = off)
+mushrooms = 0         # mushroom clusters on grass
+seashells = 0         # sea shells on sand
+vines = 0             # vines and moss drips hanging from cliff tops
 cloud_shadows = 0     # soft drifting cloud shadows, strength 0..1 (0 = off)
 cloud_scale = 160     # size of a cloud, world units
 cloud_speed = 6       # drift, world units a second
@@ -593,7 +598,14 @@ by the game's overlay). Their GPU cost was not separable from the shared GPU's n
 in further steps of the square root of two, so the blades cover the whole map, bigger in the
 distance (they used to fade out there; before/after `captures/shells_far_compare.png`, crop
 `captures/shells_far_crop.png`). The ground under the blades is darkened. A blade pixel reads the traced light of the ground behind it
-(the mask's distance check allows for the layer's height along the line of sight).
+(the mask's distance check allows for the layer's height along the line of sight). With `shell_foot = 1`
+a blade pixel instead reads the traced light at its own foot: the point its layer was pushed out
+from, put on screen through the projection (x/z and y/z of the eye-space position change
+linearly across the screen, so their screen derivatives give the scale). Its distance is exact,
+so the mask's distance check holds; the old guess (the ground behind, as if flat) missed it on
+slopes, at grazing views and with the coarse mask, and such pixels fell back to full sun, which
+showed as blades blinking lit inside shadows while the camera moved or the wind swayed them.
+Where the foot is hidden or off screen, the old lookup is used.
 
 Cost, 1080p, paused view of Apple Core Island with 50 grass draws (800 extra draws for 16
 layers): 0.4 to 0.7 ms of CPU per frame; GPU time is within the noise of the shared GPU
@@ -615,6 +627,25 @@ Known flaws: where grass meets another material it still ends in a step (the sca
 tufts, see below, lean out over it); the blade shadows are a shader test against the other
 blades, not traced (the tracer does not see the blades; they get the ground's traced light
 and shadow); edges are aliased like the rest of the game (no anti-aliasing).
+
+## Flowers, mushrooms, sea shells and vines
+
+Crafted ground detail, made by `scatter.c` from the terrain's own triangles like the stones
+(which stay under `scatter`), each with its own setting (a density, 0 = off, the default):
+- `flowers`: clusters of 3 to 6 chunky flowers on flat grass, a stem standing out of the shells
+  (3.8 to 5.6 units) and a five-petal star 1 to 1.5 units across in one of six bright colours
+  (white, yellow, pink, red, lilac, blue) with a yellow middle, seen from both sides;
+- `mushrooms`: clusters of 2 to 4 on flat grass, a pale six-sided stem 3.2 to 5 units tall and
+  a domed cap 3 to 4.8 units across (red, orange, brown, tan or plum) with paler gills;
+- `seashells`: on flat sand, ribbed scallop fans 2 to 3 units across in pastel pink, peach,
+  cream or lilac, and now and then a conch;
+- `vines`: from the top edges of rock cliffs with ground behind them, columns of leafy green
+  clumps hanging down (now and then a flower at the end), or clusters of chunky moss drips.
+They are drawn in their own vertex colours: their texture coordinate z is 1, the terrain
+vertex program passes it on (only for these draws) and the fragment program then skips the
+texture, so the colours stay bright whatever ground they stand on; the game's lighting and the
+traced light still apply. They are not handed to the tracer (32-bit memory), so they cast no
+traced shadows.
 
 ## Moss on rock tops
 

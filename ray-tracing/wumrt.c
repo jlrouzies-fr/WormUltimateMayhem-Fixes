@@ -1234,7 +1234,7 @@ static float relief_depth, relief_shadow = 6.0f;     /* parallax relief: depth s
    strength 0 = off (negative = debug view), radius = lip size in world units */
 static float edges_strength, edges_radius = 8.0f;
 static struct rt_draw scat_draw;          /* the last sun-lit terrain draw, for draw_scatter */
-static int scat_ok, scatter_on;
+static int scat_ok, scatter_on, decor_on;
 static float shell_ground[4];             /* rtShell of the game's own grass draw (see draw_shells) */
 
 /* Called before every draw. Shadow-pass draws are handed to the tracer as casters.
@@ -1541,6 +1541,7 @@ static float grass_wind;                 /* wind sway of shells and border tufts
 static float blade_glow, blade_tip;      /* backlit blades (characters stream): glow, tip highlight */
 static float grass_patches;              /* painted colour patches over the grass (0 = none) */
 static float moss_rock_on;               /* moss: moss on rock tops, strength (0 = off) */
+static float shell_foot;                 /* moss: 1 = a blade pixel reads the traced light at its own foot */
 
 /* Seconds, for the wind: wrapped every 2000 pi seconds (about 1.7 hours) so the shaders' sines
    keep their precision. */
@@ -1585,7 +1586,7 @@ static void draw_shells(u32 kind, GLenum mode, u32 first, u32 start, u32 end, u3
         if (smode == 2) real_cgGLSetParameter4f(fp->p_rt_wind, wind_time(), 0, 0, moss_rock_on);   /* moss: no sway, no patches */
         else real_cgGLSetParameter4f(fp->p_rt_wind, wind_time(), grass_wind, grass_patches, 0);
     }
-    if (fp->p_rt_blade) real_cgGLSetParameter4f(fp->p_rt_blade, smode == 2 ? 0 : blade_glow, blade_tip, 0, 0);
+    if (fp->p_rt_blade) real_cgGLSetParameter4f(fp->p_rt_blade, smode == 2 ? 0 : blade_glow, blade_tip, shell_foot, 0);
     for (i = n; i >= 1; i--) {
         float t = (float)i / (float)n;
         real_cgGLSetParameter4f(vp->p_rt_shell, t * shell_height * sh[0], 0, 0, 0);
@@ -1619,7 +1620,7 @@ static void draw_scatter(void)
     int shell = 0;
     if (!scat_ok) return;
     scat_ok = 0;
-    if (!scatter_on || !vp || !fp || !vp->landscape || !vp->p_rt_shell || !fp->p_rt_shell) return;
+    if ((!scatter_on && !decor_on) || !vp || !fp || !vp->landscape || !vp->p_rt_shell || !fp->p_rt_shell) return;
     if (fp->shell_on) { real_cgGLSetParameter4f(fp->p_rt_shell, 0, 0, 0, 0); update(fp->h); shell = 1; }
     /* the vertex program sways the tufts' tips (see patch_shaders.py) and keeps their alpha at 1 */
     real_cgGLSetParameter4f(vp->p_rt_shell, 0, wind_time(), grass_wind, 1);
@@ -2025,9 +2026,10 @@ static void read_settings(void)
     float wstyle = 0, sh5[5] = { 0, 0, 0, 0, 0 };
     float sh_height = 3.5f, sh_density = 0.3f, sh_width = 0.45f;
     int sh_shadow = 0;
-    float gr_wind = 0, gr_patches = 0, mr = 0;
+    float gr_wind = 0, gr_patches = 0, mr = 0, sh_foot = 0;
     int scatter = 0;
     float sc_density = 1.0f, sc_size = 1.0f;
+    float dc_flowers = 0, dc_mushrooms = 0, dc_shells = 0, dc_vines = 0;     /* moss decor */
     float sk_wrap = 0, sk_trans = 0, sk_depth = 4.0f, sk_rim = 0, sk_catch = 0, sk_contact = 0, sk_reach = 20.0f;
     float lf_glow = 0, lf_wrap = 0, lf_depth = 40.0f;
     float sy_style = 0, sy_clouds = 0.5f, sy_sun = 1.0f;
@@ -2090,6 +2092,7 @@ static void read_settings(void)
         else if (!strcmp(name, "blade_tip")) blade_tip = v;
         else if (!strcmp(name, "grass_patches")) gr_patches = v;
         else if (!strcmp(name, "moss_rock")) mr = v;
+        else if (!strcmp(name, "shell_foot")) sh_foot = v;
         else if (!strcmp(name, "frame_timer")) ftimer = v != 0;
         else if (!strcmp(name, "hide_hud")) hud = (int)v;
         else if (!strcmp(name, "water_style")) wstyle = v;
@@ -2101,6 +2104,10 @@ static void read_settings(void)
         else if (!strcmp(name, "scatter")) scatter = v != 0;
         else if (!strcmp(name, "scatter_density")) sc_density = v;
         else if (!strcmp(name, "scatter_size")) sc_size = v;
+        else if (!strcmp(name, "flowers")) dc_flowers = v;
+        else if (!strcmp(name, "mushrooms")) dc_mushrooms = v;
+        else if (!strcmp(name, "seashells")) dc_shells = v;
+        else if (!strcmp(name, "vines")) dc_vines = v;
         else if (!strcmp(name, "skin_wrap")) sk_wrap = v;
         else if (!strcmp(name, "skin_translucency")) sk_trans = v;
         else if (!strcmp(name, "skin_depth")) sk_depth = v;
@@ -2152,6 +2159,7 @@ static void read_settings(void)
     grass_wind = gr_wind;
     grass_patches = gr_patches;
     moss_rock_on = mr;
+    shell_foot = sh_foot;
     rt_set_moss_rock(mr);
     frame_timer_on = ftimer;
     if (hud != hide_hud) hud_logged = 0;
@@ -2162,6 +2170,8 @@ static void read_settings(void)
     relief_depth = rl_depth;
     relief_shadow = rl_shadow;
     rt_set_scatter(scatter, sc_density, sc_size);
+    rt_set_decor(dc_flowers, dc_mushrooms, dc_shells, dc_vines);
+    decor_on = dc_flowers > 0 || dc_mushrooms > 0 || dc_shells > 0 || dc_vines > 0;
     rt_set_smooth(smooth);
     rt_set_textures(tex_compress, tex_max);
     char_wrap = sk_wrap; char_trans = sk_trans; char_rim = sk_rim; char_catch = sk_catch;
