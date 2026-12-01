@@ -1517,10 +1517,13 @@ run, so how the band looks on real cuts is not verified yet.
   pixel with the game's flat light. Compiles and runs; it did not visibly change the test view.
 - **Settings changed for the user:** `water_style = 0` (they prefer the game's light blue sea)
   and `scatter = 0` (the small dark stones read as black specks on sand).
-- **Still open: hair at low tracing resolution.** With `scale = 0.25`, as the play copy uses at
-  4K, a worm's afro turns mottled (`out/bis_q.png`); at `scale = 1` it is smooth. More sky rays
-  soften it a little. Not fixed: it needs the tracer to afford a higher resolution, or a
-  resolution-aware filter.
+- **Still open: hair.** A first reading blamed the tracing resolution: at `scale = 0.25` the afro
+  looked mottled next to `scale = 1` (`out/bis_q.png`). That comparison was confounded and the
+  conclusion is withdrawn. While the game is paused, cloud shadows keep drifting and the auto
+  exposure follows them, so two shots a few seconds apart differ with no setting changed
+  (`captures/coarse_afro_drift.png`: `scale = 1` against itself 30 s later differs as much as
+  `1` against `0.25`). `bisect_view.py` now turns `cloud_shadows` and `auto_exposure` off for
+  all its shots. What makes the hair look wrong to the user is not established yet.
 
 ## Shore
 
