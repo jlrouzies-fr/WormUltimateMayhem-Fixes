@@ -120,6 +120,7 @@ static struct {
     float glare, glare_size;
     float auto_exposure, auto_key; int grade_auto;
     int timer;
+    int ff;                     /* smoke: blended fixed-function draws also mark the end of the lit scene */
 } S = { 0, 0, 0, 1, 1.0f, 1.0f, 0.6f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.5f, 5, 0.0f, 1.0f, 0.3f, 0.15f, 0 };
 
 #include "grade.c"      /* grade stream: per-level colour script (wumrt_grades.ini, grade_levels) */
@@ -131,6 +132,7 @@ void post_settings_begin(void)
     S.exposure = 1.0f; S.contrast = 1.0f; S.knee = 0.6f; S.saturation = 1.0f; S.warm = 0.0f; S.vignette = 0.0f;
     S.bloom = 0.0f; S.bloom_threshold = 1.0f; S.bloom_knee = 0.5f; S.bloom_levels = 5;
     S.dof = 0.0f; S.dof_range = 1.0f; S.dof_near = 0.15f; S.dof_speed = 0.15f; S.dof_focus = 0.0f;
+    S.ff = 1;
     S.glare = 0.0f; S.glare_size = 1.0f;
     S.auto_exposure = 0.0f; S.auto_key = 0.35f; S.grade_auto = 0;
     S.timer = 0;
@@ -154,6 +156,7 @@ int post_setting(const char *name, float v)
     else if (!strcmp(name, "dof")) S.dof = v;
     else if (!strcmp(name, "dof_range")) S.dof_range = v;
     else if (!strcmp(name, "dof_near")) S.dof_near = v;
+    else if (!strcmp(name, "post_ff")) S.ff = v != 0;
     else if (!strcmp(name, "dof_speed")) S.dof_speed = v;
     else if (!strcmp(name, "dof_focus")) S.dof_focus = v;
     else if (!strcmp(name, "glare")) S.glare = v;
@@ -747,6 +750,7 @@ void post_before_draw(u32 cls, const float *view)
         if (view) memcpy(F.scene_view, view, sizeof F.scene_view);
         return;
     }
+    if ((cls & POST_FIXED) && !S.ff) return;
     if (!in_main()) return;
     if (!F.post_done && (cls & POST_HAS_VIEW) && view && !same_rotation(view, F.scene_view)) { run_post(); return; }
     if (cls & POST_LIT) { F.lit_after = 1; return; }

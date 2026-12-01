@@ -11,6 +11,7 @@
 #define POST_EFFECT    16u      /* PostProcess.cg (worm silhouettes) */
 #define POST_WATER     32u
 #define POST_HAS_VIEW  64u      /* the vertex program has a view matrix (passed as view) */
+#define POST_FIXED     128u     /* a blended draw without Cg programs (the game's smoke puffs: GL_QUADS arrays) */
 
 void post_settings_begin(void);                 /* before wumrt.ini is read */
 int post_setting(const char *name, float v);    /* 1 if the setting is ours */

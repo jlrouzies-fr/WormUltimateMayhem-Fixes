@@ -1289,6 +1289,16 @@ static void smoke_draw(struct prog *vp, struct prog *fp)
         if (GetTickCount() - last_log > 1000) {       /* "smoke: lit" lines: tools can wait for a puff on screen */
             rt_log("smoke: lit %u smoke draws since the last line, textures %u %u %u %u", n_lit,
                    texs[0], ntex > 1 ? texs[1] : 0, ntex > 2 ? texs[2] : 0, ntex > 3 ? texs[3] : 0);
+            {   /* diagnostics: the fragment program GL has bound vs the one we set values on */
+                static void (__stdcall *gpiv)(GLenum, GLenum, GLint *);
+                static GLuint (__cdecl *pid)(void *);
+                GLint bound = -1;
+                if (!gpiv) gpiv = (void (__stdcall *)(GLenum, GLenum, GLint *))wglGetProcAddress("glGetProgramivARB");
+                if (!pid) pid = (GLuint (__cdecl *)(void *))GetProcAddress(GetModuleHandleA("cgGL.dll"), "cgGLGetProgramID");
+                if (gpiv) gpiv(0x8804, 0x8677, &bound);
+                rt_log("smoke: diag fp %s/%s profile %s id %d, GL bound fragment program %d, vp %s", fp->file, fp->entry, fp->profile,
+                       pid ? (int)pid(fp->h) : -1, bound, vp ? vp->entry : "-");
+            }
             last_log = GetTickCount(); n_lit = 0; ntex = 0;
         }
     }
@@ -1341,6 +1351,27 @@ static void before_draw(u32 kind, GLenum mode, u32 first, u32 count, GLenum ityp
         if (!caster && !lit) cls = vp->water ? POST_WATER : vp->effect ? POST_EFFECT : POST_UNLIT;
         if (vp->p_view && (vp->have & 2)) cls |= POST_HAS_VIEW;
         post_before_draw(cls, (vp->have & 2) ? vp->view : NULL);
+    } else if (!fp && gs.blend && kind <= 2) {
+        /* The game draws its smoke puffs as blended GL_QUADS arrays with no Cg programs, right
+           after the lit scene (and after RecombineWorms when worms are hidden). Without this the
+           depth of field / motion blur point came only at the next Cg unlit draw, after the puffs,
+           on frames without worm silhouettes: the puffs were smeared with the background's motion
+           on those frames and crisp on the others (the smoke flicker). */
+        static u32 ff_logged, ff_n;
+        static DWORD ff_last;
+        ff_n++;
+        if (GetTickCount() - ff_last > 1000) {      /* "ff:" lines: tools wait for the game's smoke puffs */
+            rt_log("ff: %u blended fixed-function draws since the last line", ff_n);
+            ff_last = GetTickCount(); ff_n = 0;
+        }
+        if (ff_logged < 6) {
+            GLint t = 0;
+            glGetIntegerv(GL_TEXTURE_BINDING_2D, &t);
+            ff_logged++;
+            rt_log("post: blended draw without Cg programs (kind %u, mode %u, count %u, texture %d, cur vp %s on %d, fp %s on %d)",
+                   kind, mode, count, t, cur_vp >= 0 ? progs[cur_vp].entry : "-", vp_on, cur_fp >= 0 ? progs[cur_fp].entry : "-", fp_on);
+        }
+        post_before_draw(POST_UNLIT | POST_FIXED, NULL);
     }
     if (caster) sky_phase = 1;
     else if (lit) sky_phase = 0;
@@ -1757,6 +1788,9 @@ PROC rt_real_proc(const char *name)
 }
 
 /* ---- frame end: screenshots, capture, commands ---------------------------------- */
+static int burst_left, burst_i;            /* rt.py burst: frames still to save, next number */
+static char burst_path[260];
+
 static void screenshot(HDC hdc, const char *path)
 {
     RECT rc;
@@ -1827,7 +1861,12 @@ static void on_frame_end(HDC hdc)
         ctl->hwnd = (u32)game_hwnd;
         logmsg("first swap, window %p", (void *)game_hwnd);
     }
-    if (capturing) {
+    if (burst_left > 0) {      /* rt.py burst: one screenshot per presented frame */
+        char p[300];
+        snprintf(p, sizeof p, burst_path, burst_i++);
+        screenshot(hdc, p);
+        if (--burst_left == 0) ctl->ack_seq = ctl->cmd_seq;
+    } else if (capturing) {
         u32 end = 0x21444E45;   /* 'END!' */
         fwrite(&end, 4, 1, capf);
         fclose(capf);
@@ -1839,7 +1878,16 @@ static void on_frame_end(HDC hdc)
         char path[260];
         memcpy(path, ctl->path, sizeof path);
         path[sizeof path - 1] = 0;
-        if (ctl->cmd == CMD_SCREENSHOT) {
+        if (ctl->cmd == CMD_SCREENSHOT && strstr(path, "%03d") && !strchr(strstr(path, "%03d") + 1, '%') &&
+            ctl->arg[0] >= 2 && ctl->arg[0] <= 900) {
+            /* burst: arg[0] consecutive frames into path (with %03d for the frame number) */
+            char p[300];
+            memcpy(burst_path, path, sizeof burst_path);
+            burst_i = 0; burst_left = (int)ctl->arg[0];
+            snprintf(p, sizeof p, burst_path, burst_i++);
+            screenshot(hdc, p);
+            burst_left--;
+        } else if (ctl->cmd == CMD_SCREENSHOT) {
             screenshot(hdc, path);
             ctl->ack_seq = ctl->cmd_seq;
         } else if (ctl->cmd == CMD_RT) {
