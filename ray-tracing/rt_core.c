@@ -16,6 +16,7 @@
 #include <sys/stat.h>
 #include "rt.h"
 #include "fx.h"
+#include "life.h"
 
 struct rt_stats rt_stats;
 
@@ -3343,7 +3344,9 @@ static int trace(struct cam *c)
                 memcpy(fv.prev_vp, c->prev_vp, 64); memcpy(fv.prev_eye, c->prev_eye, 12);
                 fv.tlas_count = R.tlas_count; fv.frame = R.frame; fv.main_prog = R.prog;
                 fv.defines = R.big_stacks ? "#define MESH_STACK 56\n#define TOP_STACK 32\n" : "";
+                memcpy(fv.sun, rt_stats.sun, 12); memcpy(fv.sun_col, R.sun_col, 12);
                 fx_trace(&fv);
+                life_trace(&fv);        /* life.c: particles placed + sun-tested (main view only) */
             }
         }
 #undef RAYS

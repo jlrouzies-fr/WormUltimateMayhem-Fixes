@@ -1,0 +1,156 @@
+#version 430
+// Living light and the traces of action (life.c), on the scene texture before bloom and the
+// tone curve. Every loop has a constant bound.
+//
+// PASS 1 DECALS  per pixel: charred scorch marks around recent explosions (irregular lobed
+//                blobs, flattened vertically, on whatever surface lies there) and glowing ember
+//                spots in fresh ones (round dots on a world grid of 3.5 units, flickering).
+// PASS 2 SPLATS  one 8x8 work group per particle (placed by the LIFE_PASS kernel in
+//                wumrt_trace.comp): a soft disc (motes), a disc with a glow (fireflies) or an
+//                oriented ellipse (leaves), hidden where the traced mask is nearer.
+//
+// The scene texture holds sRGB-encoded colour (gamma 2.2 approximation); with hdr = 1 it is
+// RGBA16F and may go above 1 (the fireflies and embers do, so the bloom picks them up).
+
+#ifndef PASS
+#define PASS 2
+#endif
+layout(local_size_x = 8, local_size_y = 8) in;
+
+const float FAR = 60000.0;
+
+uniform vec4 uSize;     // scene width, height, 1/width, 1/height
+uniform vec4 uMask;     // mask width, height
+uniform vec3 uEye;
+layout(binding = 1) uniform sampler2D uMaskTex;
+#ifdef OUT_RGBA8
+layout(rgba8, binding = 0) uniform image2D uScene;
+#else
+layout(rgba16f, binding = 0) uniform image2D uScene;
+#endif
+
+vec3 toLinear(vec3 c) { return pow(max(c, vec3(0.0)), vec3(2.2)); }
+vec3 toGamma(vec3 c) { return pow(max(c, vec3(0.0)), vec3(1.0 / 2.2)); }
+float maskDist(vec2 uv)
+{
+    ivec2 m = clamp(ivec2(uv * uMask.xy), ivec2(0), ivec2(uMask.xy) - 1);
+    return texelFetch(uMaskTex, m, 0).y;
+}
+bool isSky(float d) { return d <= 0.0 || d >= FAR * 0.9; }
+float hash13(vec3 p)
+{
+    p = fract(p * 0.1031);
+    p += dot(p, p.zyx + 31.32);
+    return fract((p.x + p.y) * p.z);
+}
+
+#if PASS == 1
+struct Scorch { vec4 p; vec4 a; };      // p: centre, radius; a: age (s), seed, ember strength, darkness
+layout(std430, binding = 10) readonly buffer ScorchBuf { Scorch sc[]; };
+uniform vec3 uBase;     // ray direction at uv (0, 0); + u * uDx + v * uDy (not normalised)
+uniform vec3 uDx;
+uniform vec3 uDy;
+uniform vec4 uScorch;   // count, -, -, time (s)
+
+void main()
+{
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (px.x >= int(uSize.x) || px.y >= int(uSize.y)) return;
+    vec2 uv = (vec2(px) + 0.5) * uSize.zw;
+    float d = maskDist(uv);
+    if (isSky(d)) return;
+    vec3 dir = normalize(uBase + uv.x * uDx + uv.y * uDy);
+    vec3 p = uEye + dir * d;
+    float dark = 0.0;
+    vec3 em = vec3(0.0);
+    int n = min(int(uScorch.x), 32);
+    for (int i = 0; i < 32; i++) {
+        if (i >= n) break;
+        Scorch s = sc[i];
+        vec3 q = p - s.p.xyz;
+        float R = s.p.w;
+        if (dot(q, q) > R * R * 2.2) continue;
+        float ang = atan(q.z, q.x);
+        float seed = s.a.y * 6.2831853;
+        float lobes = 0.8 + 0.12 * sin(ang * 3.0 + seed) + 0.08 * sin(ang * 5.0 + seed * 2.3) + 0.05 * sin(ang * 9.0 + seed * 4.1);
+        float r = length(vec3(q.x, q.y * 1.4, q.z)) / (R * lobes);
+        // charred core, a browner rim, a soft outer edge
+        float k = 1.0 - smoothstep(0.55, 1.0, r);
+        dark = max(dark, k * s.a.w);
+        if (s.a.z > 0.01 && r < 0.8) {
+            // embers: one round dot per 3.5-unit cell of the world, in a fifth of the cells
+            vec3 cell = floor(p / 3.5);
+            float h = hash13(cell + s.a.y * 97.0);
+            if (h > 0.8) {
+                vec3 jit = vec3(hash13(cell + 1.7), hash13(cell + 5.3), hash13(cell + 9.1)) * 0.5 + 0.25;
+                float dd = length(p / 3.5 - (cell + jit)) * 3.5;
+                float dot1 = 1.0 - smoothstep(0.55, 1.1, dd);
+                float flick = 0.65 + 0.35 * sin(uScorch.w * (5.0 + 4.0 * h) + h * 40.0);
+                float heat = s.a.z * flick * dot1 * (1.0 - smoothstep(0.35, 0.8, r));
+                em += vec3(1.0, 0.33, 0.07) * (3.0 * heat);
+            }
+        }
+    }
+    if (dark <= 0.002 && dot(em, em) <= 1e-6) return;
+    vec4 src = imageLoad(uScene, px);
+    vec3 c = toLinear(src.rgb);
+    c *= mix(vec3(1.0), vec3(0.16, 0.13, 0.11), clamp(dark, 0.0, 1.0));
+    c += em;
+    imageStore(uScene, px, vec4(toGamma(c), src.a));
+}
+
+#else
+struct Mote { vec4 p; vec4 c; vec4 x; };    // p: world position, radius; c: colour (linear), kind (1 mote, 2 firefly, 3 leaf, 0 none); x: angle, aspect, -, alpha
+layout(std430, binding = 9) readonly buffer LifeBuf { Mote motes[]; };
+uniform mat4 uVP;       // world -> clip
+uniform vec4 uProj;     // projection y scale, largest splat radius in pixels, -, time
+
+void main()
+{
+    Mote m = motes[gl_WorkGroupID.x];
+    int kind = int(m.c.w + 0.5);
+    if (kind == 0 || m.x.w <= 0.003) return;
+    vec4 clip = uVP * vec4(m.p.xyz, 1.0);
+    if (clip.w < 2.0) return;
+    vec2 sp = (clip.xy / clip.w * 0.5 + 0.5) * uSize.xy;
+    float rpx = m.p.w * uProj.x * 0.5 * uSize.y / clip.w;
+    float alpha = m.x.w;
+    if (rpx < 0.9) { alpha *= rpx / 0.9; rpx = 0.9; }       // far away: dimmer, not thinner than a pixel
+    float ext = kind == 2 ? rpx * 3.5 : rpx * (kind == 3 ? 1.0 : 1.0);
+    if (ext > uProj.y) { float f = uProj.y / ext; ext = uProj.y; rpx *= f; }   // too near: kept to the largest splat
+    float dist = length(m.p.xyz - uEye);
+    vec2 lo = floor(sp - ext);
+    int span = int(2.0 * ext) + 2;
+    float ca = cos(m.x.x), sa = sin(m.x.x);
+    for (int j = 0; j < 8; j++)
+        for (int i = 0; i < 8; i++) {
+            ivec2 o = ivec2(gl_LocalInvocationID.xy) + ivec2(i, j) * 8;
+            if (o.x >= span || o.y >= span) continue;
+            ivec2 px = ivec2(lo) + o;
+            if (px.x < 0 || px.y < 0 || px.x >= int(uSize.x) || px.y >= int(uSize.y)) continue;
+            vec2 dv = vec2(px) + 0.5 - sp;
+            float s = length(dv) / rpx;
+            if (s > ext / rpx) continue;
+            float md = maskDist((vec2(px) + 0.5) * uSize.zw);
+            if (!isSky(md) && md < dist - m.p.w * 1.5) continue;    // behind a surface
+            vec4 src = imageLoad(uScene, px);
+            vec3 c = toLinear(src.rgb);
+            if (kind == 1) {
+                float a = 1.0 - smoothstep(0.5, 1.0, s);            // a chunky soft ball
+                c += m.c.rgb * (a * alpha);
+            } else if (kind == 2) {
+                float core = 1.0 - smoothstep(0.35, 1.0, s);
+                float halo = exp(-s * s * 0.45) * 0.3;
+                c += m.c.rgb * ((core + halo) * alpha);
+            } else {
+                vec2 r = vec2(ca * dv.x + sa * dv.y, -sa * dv.x + ca * dv.y);
+                r.y /= max(m.x.y, 0.2);
+                float e = length(r) / rpx;
+                float a = (1.0 - smoothstep(0.8, 1.0, e)) * alpha;
+                if (a <= 0.0) continue;
+                c = mix(c, m.c.rgb, a);
+            }
+            imageStore(uScene, px, vec4(toGamma(c), src.a));
+        }
+}
+#endif

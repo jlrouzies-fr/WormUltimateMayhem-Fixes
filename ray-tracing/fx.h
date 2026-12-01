@@ -35,6 +35,7 @@ struct fx_view {
     GLuint light;           /* the indirect light texture the game's shaders read (and the next frame's sky rays) */
     int hist;               /* 1 if prev_mask and the reprojection below belong to the last frame */
     float eye[3], base[3], dx[3], dy[3], prev_vp[16], prev_eye[3];
+    float sun[3], sun_col[3];   /* towards the sun, its colour (life.c) */
     u32 tlas_count, frame;
     GLuint main_prog;       /* the tracer's program: when it changes, the effect programs are compiled again */
     const char *defines;    /* the tracer's extra defines (bigger stacks) */

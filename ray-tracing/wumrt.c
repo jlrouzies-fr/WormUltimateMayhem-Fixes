@@ -22,6 +22,7 @@
 #include "wumrt_api.h"
 #include "fx.h"
 #include "atmos.h"
+#include "life.h"
 #include "motion.h"
 #include "post.h"
 
@@ -1858,6 +1859,7 @@ static void on_frame_end(HDC hdc)
             rt_reload_materials();
             post_reload();
             atmos_forget();
+            life_forget();
             motion_forget();
             ctl->result = 0;
             ctl->ack_seq = ctl->cmd_seq;
@@ -1908,6 +1910,7 @@ static void on_frame_end(HDC hdc)
     shell_draws = shell_verts = 0;
     fx_frame_end();
     atmos_frame_end();
+    life_frame_end();
     motion_frame_end();
     post_frame_end();
     round_frame_end();
@@ -2037,6 +2040,7 @@ static void read_settings(void)
     if (!f) return;
     fx_setting(NULL, 0);
     atmos_setting(NULL, 0);
+    life_setting(NULL, 0);
     motion_setting(NULL, 0);
     post_settings_begin();
     smoke_settings_begin();
@@ -2046,6 +2050,7 @@ static void read_settings(void)
         if (sscanf(line, " primary = %15[a-z]", word) == 1) { primary = !strcmp(word, "depth"); continue; }
         if (sscanf(line, " %31[A-Za-z_] = %f", name, &v) != 2) continue;
         if (post_setting(name, v)) continue;
+        if (life_setting(name, v)) continue;
         if (!strcmp(name, "rt")) on = v != 0;
         else if (!strncmp(name, "fx", 2)) fx_setting(name, v);
         else if (!strncmp(name, "atmos", 5)) atmos_setting(name, v);
