@@ -169,6 +169,7 @@ gi_tint = 0.5   # how much of the sky's own colour its light keeps (0 = the ambi
 gi_rate = 1     # 2 or 4: each block of 8x4 pixels traces sky rays every 2nd / 4th frame (see "Measured cost")
 gi_far = 0      # > 0: half the sky rays beyond this distance (world units)
 primary = trace # depth: the camera rays' hits from a raster pass of the same triangles (see "Camera hits from a raster pass")
+gi_res = 1      # 2: sky and bounce rays at a quarter of the pixels, filled in along surfaces (see "Indirect light at a quarter of the pixels")
 denoise = 3     # filter passes for the indirect light (1..5); each reaches twice as far as the last
 reflections = 1 # traced reflections in the sea (0 = the game's own water)
 reflection_strength = 1
@@ -504,6 +505,40 @@ the CPU reference with `primary = depth`: hits disagree on 0.012-0.034% of pixel
 0.4% (trace in a similar view: 0.36%); one run whose start view differed gave 3.2% for the
 sun. Screenshots: `captures/primary_depth_view*.png` in main. Not measured above 480x270 (the
 saving should grow with the mask's pixel count, the raster pass with the triangle count).
+
+**Indirect light at a quarter of the pixels (`gi_res = 2`; 2026-12-01).** Sky and bounce
+rays (with their shadow rays) are traced on one of the four 2 x 2 parity grids per frame, in
+turn; sun shadows, reflections and everything else stay at every pixel. The trace dispatch
+lays its threads out so each workgroup, and so each warp, covers one grid: the three grids
+that skip are whole warps, so the time really drops (skipping 3 pixels of 4 inside a warp would
+not save anything). Those pixels write sky = -4 and their own contact-shadow factor (R16F
+`c->cs`); the tracer's sky output goes to `tmp[0]` (free until the temporal pass writes it)
+and a fill pass (`wumrt_gires.comp`) writes the sky image the temporal pass reads: each
+skipped pixel takes the traced grid pixels next to it (the next ring out if none fits),
+weighted by the distance from its tangent plane (tolerance 2% of the distance + 0.3, as the
+temporal pass's same-surface test), the normals (dot^8) and the distance; with none on its
+surface it takes the nearest in depth. Then every pixel's contact shadow is applied. With
+`gi_rate` the blocks that take turns are counted in thread space (still whole warps); a grid
+pixel that kept its history (-1) makes its skipped neighbours keep theirs too. Works with
+`primary = depth`. The temporal and filter passes are unchanged. Default 1.
+
+Measured on three paused Apple Core views at 480x270 (`gires_probe.sh`; tracer GPU time,
+1 / 2 alternated; noise and flicker of the indirect light from `stability.py`):
+
+| view | trace (GPU) `gi_res` 1 -> 2 | BVH steps per pixel, all but camera rays | spatial noise | flicker |
+|---|---|---|---|---|
+| rock and grass, `gi_rate = 2` | 4.59 -> 3.45 ms (first pair 7.52 / 4.43) | 209 -> 143 | 2.20 -> 1.69% | 0.36 -> 0.79% |
+| same, `gi_rate = 1` | 5.63, 5.36 -> 4.08, 3.81 ms; with `primary = depth` 3.29 ms | | | |
+| shore, `gi_rate = 2` | 4.28, 4.41 -> 3.68, 3.66 ms | 117 -> 81 | 3.78 -> 2.75% | 0.33 -> 0.84% |
+| worm close-up, `gi_rate = 2` | 9.07, 9.01 -> 6.76, 6.54 ms | 443 -> 325 | 0.68 -> 0.51% | 0.23 -> 0.78% |
+
+So 15-30% less tracer time (the sun rays, still at every pixel, are now a larger share of the
+rest), smoother but less steady: a quarter of the samples per frame makes the frame-to-frame
+change about twice as large (sqrt 4), and the fill spreads each sample over its neighbours,
+which the spatial passes then see as less noise. Screenshots of the paused views cannot be
+told apart, worm and grass-edge crops included (`captures/gires_*.png` in main). The mask
+(distance, normal) is the same as with `gi_res = 1` to the last pixel. Not judged in motion;
+not measured above 480x270.
 
 Screen-sized textures: 13 RGBA16F per scene camera before, 12 now (this frame's sky light
 shares a texture with the indirect-light filter's second temporary, which is first written

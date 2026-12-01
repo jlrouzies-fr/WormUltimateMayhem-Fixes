@@ -2016,7 +2016,7 @@ static void read_settings(void)
     char line[128], name[32];
     float v, radius = 1.0f, scale = 1.0f, sky_reach = 80.0f, sky_strength = 0.7f, bounce = 0.0f, max_mp = 4.0f, accum = 0.95f;
     float gi_sky = 1.0f, gi_bounce = 0.7f, gi_tint = 0.5f, refl_strength = 1.0f;
-    int gi = 0, refl = 0, denoise = 3, spec = 0, gi_rate = 1, primary = 0;
+    int gi = 0, refl = 0, denoise = 3, spec = 0, gi_rate = 1, primary = 0, gi_res = 1;
     char word[16];
     float cl_strength = 0, cl_scale = 160.0f, cl_speed = 6.0f;      /* moss: cloud shadows */
     float gi_far = 0.0f;
@@ -2066,6 +2066,7 @@ static void read_settings(void)
         else if (!strcmp(name, "gi_bounce")) gi_bounce = v;
         else if (!strcmp(name, "gi_tint")) gi_tint = v;
         else if (!strcmp(name, "gi_rate")) gi_rate = (int)v;
+        else if (!strcmp(name, "gi_res")) gi_res = (int)v;
         else if (!strcmp(name, "primary")) primary = v != 0;
         else if (!strcmp(name, "cloud_shadows")) cl_strength = v;
         else if (!strcmp(name, "cloud_scale")) cl_scale = v;
@@ -2134,6 +2135,7 @@ static void read_settings(void)
     rt_set_accumulate(accum);
     rt_set_gi(gi, gi_sky, gi_bounce, gi_tint);
     rt_set_gi_rate(gi_rate, gi_far);
+    rt_set_gi_res(gi_res);
     rt_set_primary(primary);
     rt_set_clouds(cl_strength, cl_scale, cl_speed);
     rt_set_reflections(refl, refl_strength);

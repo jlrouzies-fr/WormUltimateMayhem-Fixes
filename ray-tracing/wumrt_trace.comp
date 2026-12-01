@@ -484,6 +484,13 @@ void main()
 }
 #else
 
+// gi_res = 2 (rt_core.c): indirect light at a quarter of the pixels. The threads are laid out
+// so that each workgroup (and so each warp) covers one of the four 2 x 2 parity grids; only
+// the grid of this frame (uGiRes.yz, in turn) traces sky and bounce rays, the other pixels
+// write sky = -4 and wumrt_gires.comp fills them from their neighbours on that grid. The worms'
+// contact shadow is applied there too, per pixel, so the tracer hands it over in uCsOut.
+uniform vec4 uGiRes;                    // x = 1 or 2, yz = this frame's grid (0 or 1 each)
+layout(r16f, binding = 7) uniform writeonly image2D uCsOut;
 uniform int uPrimary;                   // 1: the camera ray's hit comes from the id buffer (primary = depth)
 uniform usampler2D uVis;                // that buffer (rt_core.c, vis_draw): x = instance + 1 (0 = nothing), y = triangle
 
@@ -551,9 +558,18 @@ bool hasHistory(vec3 p)
 
 void main()
 {
-    ivec2 pix = ivec2(gl_GlobalInvocationID.xy);
     ivec2 size = imageSize(uMask);
+    ivec2 tid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 pix = tid;
+    bool lattice = true;                // this pixel traces sky rays this frame (as far as gi_res goes)
+    if (uGiRes.x > 1.5) {
+        ivec2 half8 = (((size + 1) / 2) + 7) & ~7;      // threads per grid, whole workgroups
+        ivec2 q = tid / half8;
+        pix = 2 * (tid - q * half8) + q;
+        lattice = q == ivec2(uGiRes.yz);
+    }
     if (pix.x >= size.x || pix.y >= size.y) return;
+    float csOut = 1.0;
 
     vec3 d = normalize(uBase + uDx * float(pix.x) + uDy * float(pix.y) - uEye);
     vec3 n;
@@ -693,10 +709,14 @@ void main()
         if (skyRays > 0 && uGiRate.x > 1.5) {
             int rate = uGiRate.x > 3.0 ? 4 : 2;
             int phase = int(uGiRate.y) % rate;
-            int blk = rate == 2 ? (((pix.x >> 3) + (pix.y >> 2)) & 1) : ((pix.x >> 3) & 1) + 2 * ((pix.y >> 2) & 1);
+            ivec2 bp = uGiRes.x > 1.5 ? tid : pix;          // warps are blocks of threads
+            int blk = rate == 2 ? (((bp.x >> 3) + (bp.y >> 2)) & 1) : ((bp.x >> 3) & 1) + 2 * ((bp.y >> 2) & 1);
             skipGi = blk != phase && hasHistory(uEye + d * dist);
         }
-        if (skipGi) {
+        csOut = cs;
+        if (skyRays > 0 && !lattice) {
+            sky = -4.0;                 // gi_res: filled from this frame's grid (wumrt_gires.comp)
+        } else if (skipGi) {
             sky = -1.0;
         } else if (skyRays > 0) {
             vec3 tu = normalize(cross(n, abs(n.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0)));
@@ -737,7 +757,7 @@ void main()
             bounce = lit / float(skyRays);
             // The contact shadow (worked out above, before the sky rays) darkens the sky light
             // these rays just gathered.
-            if (csOn) {
+            if (csOn && uGiRes.x < 1.5) {           // with gi_res = 2 wumrt_gires.comp applies it
                 sky *= cs;
                 bounce *= cs;
                 if (uChar.z < 0.0)                  // debug view (contact_shadow < 0): the occlusion as red light
@@ -795,5 +815,6 @@ void main()
     imageStore(uRefl, pix, refl);
     imageStore(uMask, pix, vec4(vis, dist, nOut));
     imageStore(uSky, pix, vec4(sky, bounce));
+    if (uGiRes.x > 1.5) imageStore(uCsOut, pix, vec4(csOut));
 }
 #endif

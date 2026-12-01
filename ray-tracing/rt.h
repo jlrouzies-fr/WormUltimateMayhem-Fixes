@@ -126,6 +126,8 @@ void rt_set_gi(int on, float sky_gain, float bounce_gain, float tint);
    every 2nd frame, every 4th (the rest keep their accumulated value); far_dist > 0 halves the
    sky rays of pixels farther than that (world units). */
 void rt_set_gi_rate(int rate, float far_dist);
+/* 2: sky and bounce rays at a quarter of the pixels, filled in along surfaces; 1: every pixel */
+void rt_set_gi_res(int res);
 void rt_set_clouds(float strength, float size, float speed);   /* moss: cloud shadows (strength 0 = off) */
 /* Trace what the sea mirrors, for the water shader; strength scales how reflective it is. */
 void rt_set_reflections(int on, float strength);
