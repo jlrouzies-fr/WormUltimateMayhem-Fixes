@@ -278,6 +278,12 @@ static struct {
     float *tri9; u32 tri9_cap;
     u32 *uv3; u32 uv3_cap;
     BvhNode *tlas; float *boxes; float *inst_gpu; u32 tlas_cap, tlas_count;
+    /* primary = depth (see vis_draw): per GPU instance, its triangles' first vertex and vertex
+       count in the triangle buffer, and its object -> world transform (3 rows) */
+    GLint *vis_first; GLsizei *vis_count; float *vis_xf; u32 vis_n; int vis_dirty;
+    int primary;            /* 1: the camera rays' hits come from a raster pass (primary = depth) */
+    GLuint vprog, vao, buf_xf; int v_failed; GLint v_vp, u_primary, u_vis;
+    u32 f_vis;              /* frames whose hits came from that pass, for the log */
 
     GLuint prog, fprog, tprog, aprog, buf_nodes, buf_tris, buf_tlas, buf_inst, buf_alpha, buf_stat, query;
     int big_stacks;         /* a ray overflowed the small traversal stacks once: use large ones */
@@ -322,6 +328,7 @@ static struct {
         u32 w, h, vw, vh;
         int ok, has_sky, cur, gi;
         GLuint tex_restore[3];
+        GLuint vis_tex, vis_depth, vis_fbo; u32 vis_w, vis_h;    /* primary = depth: the id buffer */
         u32 hist_frame; float prev_vp[16], prev_eye[3];         /* when and from where mask[cur] was made */
     } cams[MAX_CAMS];
     float scale;            /* mask size relative to the viewport */
@@ -2007,10 +2014,14 @@ static int finalize(void)
     if (n + 1 > R.tlas_cap) {
         u32 cap = n + n / 2 + 64;
         free(R.tlas); free(R.boxes); free(R.inst_gpu);
+        free(R.vis_first); free(R.vis_count); free(R.vis_xf);
         R.tlas = malloc((size_t)cap * 2 * sizeof(BvhNode));
         R.boxes = malloc((size_t)cap * 6 * sizeof(float));
         R.inst_gpu = malloc((size_t)cap * 20 * sizeof(float));
-        R.tlas_cap = (R.tlas && R.boxes && R.inst_gpu) ? cap : 0;
+        R.vis_first = malloc((size_t)cap * sizeof(GLint));
+        R.vis_count = malloc((size_t)cap * sizeof(GLsizei));
+        R.vis_xf = malloc((size_t)cap * 12 * sizeof(float));
+        R.tlas_cap = (R.tlas && R.boxes && R.inst_gpu && R.vis_first && R.vis_count && R.vis_xf) ? cap : 0;
         if (!R.tlas_cap) return 0;
     }
     if (M.set_count) {
@@ -2020,6 +2031,9 @@ static int finalize(void)
         g[16] = g[17] = g[18] = 0.5f;
         g[19] = -1.0f;                      /* texture layer: per triangle */
         memcpy(box, M.lo, 12); memcpy(box + 3, M.hi, 12);
+        R.vis_first[0] = 0; R.vis_count[0] = (GLsizei)(M.ntris * 3);
+        memset(R.vis_xf, 0, 12 * sizeof(float));
+        R.vis_xf[0] = R.vis_xf[5] = R.vis_xf[10] = 1.0f;
         out = 1;
     }
     for (i = 0; i < n; i++) {
@@ -2043,6 +2057,11 @@ static int finalize(void)
             g[18] = (float)(in->color >> 16 & 255) / 255.0f;
         } else g[16] = g[17] = g[18] = 0.5f;
         g[19] = (float)in->layer;
+        R.vis_first[out] = (GLint)(tb * 3); R.vis_count[out] = (GLsizei)(in->ntris * 3);
+        for (j = 0; j < 3; j++) {           /* row j of object -> world */
+            float *x = &R.vis_xf[out * 12 + j * 4];
+            x[0] = m[0 * 4 + j]; x[1] = m[1 * 4 + j]; x[2] = m[2 * 4 + j]; x[3] = m[3 * 4 + j];
+        }
         box[0] = box[1] = box[2] = 1e30f; box[3] = box[4] = box[5] = -1e30f;
         for (c = 0; c < 8; c++) {
             float p[3] = { c & 1 ? in->hi[0] : in->lo[0], c & 2 ? in->hi[1] : in->lo[1], c & 4 ? in->hi[2] : in->lo[2] };
@@ -2057,6 +2076,7 @@ static int finalize(void)
     if (!out) return 0;
     R.tlas_count = bvh_build_boxes(R.boxes, out, R.tlas);
     if (!R.tlas_count) return 0;
+    R.vis_n = out; R.vis_dirty = 1;
 
     upload_pool(R.buf_nodes, &R.gpu_node_cap, M.cap_nodes, M.nodes, M.nnodes, M.dirty,
                 R.sn, R.sn_count, &R.sn_uploaded, R.fn, R.fn_count, sizeof(BvhNode));
@@ -2419,6 +2439,8 @@ static int load_program(void)
     R.u_albedo = gl.GetUniformLocation(prog, "uAlbedo");
     R.u_sky_atlas = gl.GetUniformLocation(prog, "uSkyAtlas");
     R.u_sky_tint = gl.GetUniformLocation(prog, "uSkyTint");
+    R.u_primary = gl.GetUniformLocation(prog, "uPrimary");
+    R.u_vis = gl.GetUniformLocation(prog, "uVis");
     R.f_eye = gl.GetUniformLocation(fprog, "uEye");
     R.f_base = gl.GetUniformLocation(fprog, "uBase");
     R.f_dx = gl.GetUniformLocation(fprog, "uDx");
@@ -2661,6 +2683,7 @@ static void forget_gl_objects(void)
 {
     u32 i;
     R.prog = R.fprog = R.tprog = R.aprog = 0;
+    R.vprog = R.vao = R.buf_xf = 0; R.v_failed = 0;
     fx_forget();
     R.buf_nodes = R.buf_tris = R.buf_tlas = R.buf_inst = R.buf_alpha = R.buf_stat = R.query = 0;
     R.buf_mat = 0; mats_dirty = 1;
@@ -2676,6 +2699,7 @@ static void forget_gl_objects(void)
         c->raw = c->sky = c->mask[0] = c->mask[1] = c->bounce[0] = c->bounce[1] = c->out = c->out_bounce = 0;
         c->acc[0] = c->acc[1] = c->mom[0] = c->mom[1] = c->tmp[0] = c->tmp[1] = c->refl = 0;
         c->w = c->h = 0;
+        c->vis_tex = c->vis_depth = c->vis_fbo = 0; c->vis_w = c->vis_h = 0;
         c->ok = 0;
     }
     R.ncams = 0;
@@ -2761,6 +2785,262 @@ static int ensure_mask(struct cam *c, u32 w, u32 h)
     glBindTexture(GL_TEXTURE_2D, (GLuint)prev);
     c->w = w; c->h = h;
     rt_log("rt: mask textures %ux%u for camera %d", w, h, (int)(c - R.cams));
+    return 1;
+}
+
+/* ---- the camera rays' hits from a raster pass (primary = depth) ------------------------
+   Instead of tracing one ray per mask pixel through the BVH to find the visible surface, the
+   BVH's own triangles (same meshes, placements and alpha masks) are drawn with the camera's
+   matrices into an id buffer the size of the mask: instance + 1 and triangle per pixel,
+   sampled at the same pixel centres the camera rays go through. The tracer then intersects
+   only that one triangle (visHit in wumrt_trace.comp), which gives the hit distance, texture
+   coordinates, material and smooth normal exactly as tracing does; sun, sky, bounce and
+   reflection rays still go through the BVH. The game's own depth buffer cannot serve: the
+   tracer runs at the first lit draw of the main view, before the game has drawn any of it. */
+#define GL_VERTEX_SHADER 0x8B31
+#define GL_FRAGMENT_SHADER 0x8B30
+#define GL_DEPTH_ATTACHMENT 0x8D00
+#define GL_RENDERBUFFER 0x8D41
+#define GL_RENDERBUFFER_BINDING 0x8CA7
+#define GL_DEPTH_COMPONENT32F 0x8CAC
+#define GL_FRAMEBUFFER_COMPLETE 0x8CD5
+#define GL_RG32UI 0x823C
+#define GL_COLOR 0x1800
+#define GL_DEPTH 0x1801
+#define GL_VERTEX_ARRAY_BINDING 0x85B5
+#define GL_DEPTH_CLAMP 0x864F
+#define GL_RASTERIZER_DISCARD 0x8C89
+
+static struct {
+    void (APIENTRY *GenVertexArrays)(GLsizei, GLuint *);
+    void (APIENTRY *BindVertexArray)(GLuint);
+    void (APIENTRY *MultiDrawArrays)(GLenum, const GLint *, const GLsizei *, GLsizei);
+    void (APIENTRY *GenRenderbuffers)(GLsizei, GLuint *);
+    void (APIENTRY *BindRenderbuffer)(GLenum, GLuint);
+    void (APIENTRY *RenderbufferStorage)(GLenum, GLenum, GLsizei, GLsizei);
+    void (APIENTRY *FramebufferRenderbuffer)(GLenum, GLenum, GLenum, GLuint);
+    GLenum (APIENTRY *CheckFramebufferStatus)(GLenum);
+    void (APIENTRY *DeleteFramebuffers)(GLsizei, const GLuint *);
+    void (APIENTRY *DeleteRenderbuffers)(GLsizei, const GLuint *);
+    void (APIENTRY *ClearBufferuiv)(GLenum, GLint, const GLuint *);
+    void (APIENTRY *ClearBufferfv)(GLenum, GLint, const float *);
+} vgl;
+static int vgl_state;       /* 0 not tried, 1 ready, -1 unavailable */
+
+static const char *VIS_VS =
+    "#version 450\n"
+    "#extension GL_ARB_shader_draw_parameters : require\n"
+    "struct Tri { vec3 v0; uint uv0; vec3 e1; uint uv1; vec3 e2; uint uv2; };\n"
+    "layout(std430, binding = 1) readonly buffer TriBuf { Tri tris[]; };\n"
+    "layout(std430, binding = 9) readonly buffer XfBuf { vec4 xf[]; };     // object -> world, 3 rows per instance\n"
+    "uniform mat4 uVP;\n"
+    "flat out uint vInst, vTri;\n"
+    "out vec2 vUv;\n"
+    "void main()\n"
+    "{\n"
+    "    uint tri = uint(gl_VertexID) / 3u, corner = uint(gl_VertexID) - tri * 3u;\n"
+    "    Tri t = tris[tri];\n"
+    "    vec4 p = vec4(t.v0 + (corner == 1u ? t.e1 : corner == 2u ? t.e2 : vec3(0.0)), 1.0);\n"
+    "    uint k = uint(gl_DrawIDARB);\n"
+    "    gl_Position = uVP * vec4(dot(xf[k * 3u], p), dot(xf[k * 3u + 1u], p), dot(xf[k * 3u + 2u], p), 1.0);\n"
+    "    uint uv = corner == 0u ? t.uv0 : corner == 1u ? t.uv1 : t.uv2;\n"
+    "    vUv = vec2(float(uv >> 18), float((uv >> 4) & 0x3FFFu)) * (1.0 / 1024.0);\n"
+    "    vInst = k; vTri = tri;\n"
+    "}\n";
+
+static const char *VIS_FS =
+    "#version 430\n"
+    "struct Inst { vec4 r0, r1, r2; uint nodeBase, triBase, alphaOff; float alphaRef; vec4 albedo; };\n"
+    "layout(std430, binding = 3) readonly buffer InstBuf { Inst insts[]; };\n"
+    "layout(std430, binding = 4) readonly buffer AlphaBuf { uint alphaWords[]; };\n"
+    "flat in uint vInst, vTri;\n"
+    "in vec2 vUv;\n"
+    "layout(location = 0) out uvec2 oId;\n"
+    "void main()\n"
+    "{\n"
+    "    uint off = insts[vInst].alphaOff;\n"
+    "    if (off != 0u) {                // alpha tested: the same test as the tracer's (alphaAt)\n"
+    "        uint w = alphaWords[off], h = alphaWords[off + 1u];\n"
+    "        uvec2 q = min(uvec2(fract(vUv) * vec2(float(w), float(h))), uvec2(w - 1u, h - 1u));\n"
+    "        uint i = q.y * w + q.x;\n"
+    "        float a = float((alphaWords[off + 2u + (i >> 2)] >> ((i & 3u) * 8u)) & 0xFFu) * (1.0 / 255.0);\n"
+    "        if (a <= insts[vInst].alphaRef) discard;\n"
+    "    }\n"
+    "    oId = uvec2(vInst + 1u, vTri);\n"
+    "}\n";
+
+static GLuint vis_shader(GLenum type, const char *src)
+{
+    GLuint s = gl.CreateShader(type);
+    GLint ok = 0;
+    char msg[1024];
+    gl.ShaderSource(s, 1, &src, NULL);
+    gl.CompileShader(s);
+    gl.GetShaderiv(s, GL_COMPILE_STATUS, &ok);
+    if (!ok) {
+        msg[0] = 0;
+        gl.GetShaderInfoLog(s, sizeof msg, NULL, msg);
+        rt_log("rt: primary = depth: %s shader failed: %s", type == GL_VERTEX_SHADER ? "vertex" : "fragment", msg);
+        gl.DeleteShader(s);
+        return 0;
+    }
+    return s;
+}
+
+/* The program, vertex array and transform buffer; 0 (and primary falls back to trace) when
+   the driver lacks something. */
+static int vis_ready(void)
+{
+    static const char *names[] = {
+        "glGenVertexArrays", "glBindVertexArray", "glMultiDrawArrays", "glGenRenderbuffers", "glBindRenderbuffer",
+        "glRenderbufferStorage", "glFramebufferRenderbuffer", "glCheckFramebufferStatus", "glDeleteFramebuffers",
+        "glDeleteRenderbuffers", "glClearBufferuiv", "glClearBufferfv" };
+    PROC *slot = (PROC *)&vgl;
+    GLuint vs, fs;
+    GLint ok = 0;
+    int i;
+    if (R.vprog) return 1;
+    if (R.v_failed) return 0;
+    if (!vgl_state) {
+        vgl_state = 1;
+        for (i = 0; i < (int)(sizeof names / sizeof names[0]); i++)
+            if (!(slot[i] = rt_real_proc(names[i]))) {
+                rt_log("rt: primary = depth needs %s, which is missing: the camera rays are traced", names[i]);
+                vgl_state = -1;
+            }
+    }
+    if (vgl_state < 0) { R.v_failed = 1; return 0; }
+    vs = vis_shader(GL_VERTEX_SHADER, VIS_VS);
+    fs = vs ? vis_shader(GL_FRAGMENT_SHADER, VIS_FS) : 0;
+    if (!fs) {
+        if (vs) gl.DeleteShader(vs);
+        R.v_failed = 1;
+        return 0;
+    }
+    R.vprog = gl.CreateProgram();
+    gl.AttachShader(R.vprog, vs); gl.AttachShader(R.vprog, fs);
+    gl.LinkProgram(R.vprog);
+    gl.DeleteShader(vs); gl.DeleteShader(fs);
+    gl.GetProgramiv(R.vprog, GL_LINK_STATUS, &ok);
+    if (!ok) {
+        char msg[1024] = "";
+        gl.GetProgramInfoLog(R.vprog, sizeof msg, NULL, msg);
+        rt_log("rt: primary = depth: program failed to link: %s", msg);
+        gl.DeleteProgram(R.vprog); R.vprog = 0; R.v_failed = 1;
+        return 0;
+    }
+    R.v_vp = gl.GetUniformLocation(R.vprog, "uVP");
+    vgl.GenVertexArrays(1, &R.vao);         /* no attributes: everything comes from the buffers */
+    gl.GenBuffers(1, &R.buf_xf);
+    R.vis_dirty = 1;
+    rt_log("rt: primary = depth: raster program ready");
+    return 1;
+}
+
+static int vis_target(struct cam *c, u32 w, u32 h)
+{
+    GLint prev_tex = 0, prev_rb = 0, prev_fbo = 0;
+    GLenum st;
+    if (c->vis_fbo && c->vis_w == w && c->vis_h == h) return 1;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev_tex);
+    glGetIntegerv(GL_RENDERBUFFER_BINDING, &prev_rb);
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prev_fbo);
+    if (c->vis_tex) glDeleteTextures(1, &c->vis_tex);
+    if (c->vis_depth) vgl.DeleteRenderbuffers(1, &c->vis_depth);
+    if (!c->vis_fbo) gl.GenFramebuffers(1, &c->vis_fbo);
+    c->vis_tex = make_texture(GL_RG32UI, w, h);
+    vgl.GenRenderbuffers(1, &c->vis_depth);
+    vgl.BindRenderbuffer(GL_RENDERBUFFER, c->vis_depth);
+    vgl.RenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT32F, (GLsizei)w, (GLsizei)h);
+    gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, c->vis_fbo);
+    gl.FramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, c->vis_tex, 0);
+    vgl.FramebufferRenderbuffer(GL_DRAW_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, c->vis_depth);
+    st = vgl.CheckFramebufferStatus(GL_DRAW_FRAMEBUFFER);
+    gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)prev_fbo);
+    vgl.BindRenderbuffer(GL_RENDERBUFFER, (GLuint)prev_rb);
+    glBindTexture(GL_TEXTURE_2D, (GLuint)prev_tex);
+    if (st != GL_FRAMEBUFFER_COMPLETE) {
+        rt_log("rt: primary = depth: id buffer incomplete (0x%x); the camera rays are traced", st);
+        R.v_failed = 1;
+        return 0;
+    }
+    c->vis_w = w; c->vis_h = h;
+    rt_log("rt: primary = depth: id buffer %ux%u for camera %d", w, h, (int)(c - R.cams));
+    return 1;
+}
+
+/* Draws the id buffer of camera c (view * projection vpm, mask w x h). Leaves every piece of
+   GL state it touches as it found it: this runs in the middle of the game's frame. */
+static int vis_draw(struct cam *c, const float *vpm, u32 w, u32 h)
+{
+    static const GLuint zero_id[4] = { 0, 0, 0, 0 };
+    static const float far_depth = 1.0f;
+    GLint fbo = 0, prog = 0, vao = 0, vp[4], depth_func = 0, pm[2] = { GL_FILL, GL_FILL };
+    GLboolean depth_mask = 1, cmask[4];
+    GLdouble dr[2] = { 0, 1 };
+    int depth_test, blend, cull, scissor, stencil, alpha, clamp, offs, discard_on, clip[6], k;
+    if (!R.vis_n || !vis_ready() || !vis_target(c, w, h)) return 0;
+    if (R.vis_dirty) {
+        gl.BindBuffer(GL_SHADER_STORAGE_BUFFER, R.buf_xf);
+        gl.BufferData(GL_SHADER_STORAGE_BUFFER, (ptrdiff_t)((size_t)R.vis_n * 12 * sizeof(float)), R.vis_xf, GL_STREAM_DRAW);
+        gl.BindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+        R.vis_dirty = 0;
+    }
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &fbo);
+    glGetIntegerv(GL_CURRENT_PROGRAM, &prog);
+    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &vao);
+    glGetIntegerv(GL_VIEWPORT, vp);
+    glGetIntegerv(GL_DEPTH_FUNC, &depth_func);
+    glGetIntegerv(GL_POLYGON_MODE, pm);
+    glGetBooleanv(GL_DEPTH_WRITEMASK, &depth_mask);
+    glGetBooleanv(GL_COLOR_WRITEMASK, cmask);
+    glGetDoublev(GL_DEPTH_RANGE, dr);
+    depth_test = glIsEnabled(GL_DEPTH_TEST); blend = glIsEnabled(GL_BLEND); cull = glIsEnabled(GL_CULL_FACE);
+    scissor = glIsEnabled(GL_SCISSOR_TEST); stencil = glIsEnabled(GL_STENCIL_TEST); alpha = glIsEnabled(GL_ALPHA_TEST);
+    clamp = glIsEnabled(GL_DEPTH_CLAMP); offs = glIsEnabled(GL_POLYGON_OFFSET_FILL);
+    discard_on = glIsEnabled(GL_RASTERIZER_DISCARD);
+    for (k = 0; k < 6; k++) { clip[k] = glIsEnabled(GL_CLIP_PLANE0 + k); if (clip[k]) glDisable(GL_CLIP_PLANE0 + k); }
+
+    gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, c->vis_fbo);
+    glViewport(0, 0, (GLsizei)w, (GLsizei)h);
+    glDepthRange(0.0, 1.0);
+    glDisable(GL_SCISSOR_TEST); glDisable(GL_BLEND); glDisable(GL_CULL_FACE); glDisable(GL_STENCIL_TEST);
+    glDisable(GL_ALPHA_TEST); glDisable(GL_DEPTH_CLAMP); glDisable(GL_POLYGON_OFFSET_FILL); glDisable(GL_RASTERIZER_DISCARD);
+    glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glDepthMask(GL_TRUE);
+    glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LESS);
+    vgl.ClearBufferuiv(GL_COLOR, 0, zero_id);
+    vgl.ClearBufferfv(GL_DEPTH, 0, &far_depth);
+    gl.UseProgram(R.vprog);
+    gl.UniformMatrix4fv(R.v_vp, 1, GL_FALSE, vpm);
+    vgl.BindVertexArray(R.vao);
+    gl.BindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, R.buf_tris);
+    gl.BindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, R.buf_inst);
+    gl.BindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, R.buf_alpha);
+    gl.BindBufferBase(GL_SHADER_STORAGE_BUFFER, 9, R.buf_xf);
+    vgl.MultiDrawArrays(GL_TRIANGLES, R.vis_first, R.vis_count, (GLsizei)R.vis_n);
+
+    vgl.BindVertexArray((GLuint)vao);
+    gl.UseProgram((GLuint)prog);
+    gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)fbo);
+    glViewport(vp[0], vp[1], vp[2], vp[3]);
+    glDepthRange(dr[0], dr[1]);
+    glDepthFunc((GLenum)depth_func);
+    glDepthMask(depth_mask);
+    glColorMask(cmask[0], cmask[1], cmask[2], cmask[3]);
+    glPolygonMode(GL_FRONT, (GLenum)pm[0]); glPolygonMode(GL_BACK, (GLenum)pm[1]);
+    if (!depth_test) glDisable(GL_DEPTH_TEST);
+    if (blend) glEnable(GL_BLEND);
+    if (cull) glEnable(GL_CULL_FACE);
+    if (scissor) glEnable(GL_SCISSOR_TEST);
+    if (stencil) glEnable(GL_STENCIL_TEST);
+    if (alpha) glEnable(GL_ALPHA_TEST);
+    if (clamp) glEnable(GL_DEPTH_CLAMP);
+    if (offs) glEnable(GL_POLYGON_OFFSET_FILL);
+    if (discard_on) glEnable(GL_RASTERIZER_DISCARD);
+    for (k = 0; k < 6; k++) if (clip[k]) glEnable(GL_CLIP_PLANE0 + k);
+    if (R.f_vis++ == 0) rt_log("rt: primary = depth: first frame with the camera hits from the raster pass (%u instances)", R.vis_n);
     return 1;
 }
 
@@ -2924,8 +3204,25 @@ static int trace(struct cam *c)
     gl.BindImageTexture(0, c->raw, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
     gl.BindImageTexture(2, c->sky, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
     i = !R.query_pending && c == &R.cams[R.time_cam];
-    if (i) gl.BeginQuery(GL_TIME_ELAPSED, R.query);
-    gl.DispatchCompute((w + 7) / 8, (h + 7) / 8, 1);
+    if (i) gl.BeginQuery(GL_TIME_ELAPSED, R.query);     /* the raster pass below counts as the tracer's time */
+    {
+        /* primary = depth: the camera rays' hits from the id buffer drawn here (vis_draw) */
+        int vis = R.primary && vis_draw(c, vpm, w, h);
+        GLint act = 0, prev = 0;
+        gl.Uniform1i(R.u_primary, vis);
+        gl.Uniform1i(R.u_vis, 12);
+        glGetIntegerv(GL_ACTIVE_TEXTURE, &act);
+        gl.ActiveTexture(GL_TEXTURE0 + 12);
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev);
+        if (vis) glBindTexture(GL_TEXTURE_2D, c->vis_tex);
+        gl.ActiveTexture((GLenum)act);
+        gl.DispatchCompute((w + 7) / 8, (h + 7) / 8, 1);
+        if (vis) {
+            gl.ActiveTexture(GL_TEXTURE0 + 12);
+            glBindTexture(GL_TEXTURE_2D, (GLuint)prev);
+            gl.ActiveTexture((GLenum)act);
+        }
+    }
     c->out = c->raw;
     c->has_sky = 0;
     if ((R.samples > 1 && R.filter_radius > 0) || R.sky_rays > 0) {
@@ -3318,6 +3615,12 @@ void rt_set_water(float height)
 {
     R.water_y = height;
     R.water_frame = R.frame;
+}
+
+void rt_set_primary(int depth)
+{
+    if (depth != R.primary) rt_log("rt: primary = %s", depth ? "depth (camera hits from a raster pass)" : "trace");
+    R.primary = depth != 0;
 }
 
 void rt_set_scale(float scale, float max_pixels)

@@ -168,6 +168,7 @@ gi_bounce = 0.7 # strength of light bounced by surfaces
 gi_tint = 0.5   # how much of the sky's own colour its light keeps (0 = the ambient colour's hue)
 gi_rate = 1     # 2 or 4: each block of 8x4 pixels traces sky rays every 2nd / 4th frame (see "Measured cost")
 gi_far = 0      # > 0: half the sky rays beyond this distance (world units)
+primary = trace # depth: the camera rays' hits from a raster pass of the same triangles (see "Camera hits from a raster pass")
 denoise = 3     # filter passes for the indirect light (1..5); each reaches twice as far as the last
 reflections = 1 # traced reflections in the sea (0 = the game's own water)
 reflection_strength = 1
@@ -471,6 +472,38 @@ destroyed wall) catches up over 2 or 4 frames more; an orbiting free camera show
 lag (`motionprobe.sh`, `out/motion_rate*.png`). Not timed at
 1080p (`scale = 0.5`). This is not yet a separate lower-resolution target with a depth/normal
 aware upsample; that would mean splitting the tracer into two dispatches.
+
+**Camera hits from a raster pass (`primary = depth`; 2026-12-01).** With `primary = depth`
+the camera rays are not traced: just before the trace dispatch, `vis_draw` (rt_core.c) draws
+the BVH's own triangles (the same meshes, placements and alpha masks, straight from the
+tracer's buffers, one `glMultiDrawArrays` with `gl_DrawIDARB` as the instance) with the
+camera's matrices into an id buffer the size of the mask (RG32UI: instance + 1, triangle;
+32-bit float depth), sampled at the same pixel centres the camera rays go through. The tracer
+(`visHit` in wumrt_trace.comp) then intersects only that triangle, which gives the distance,
+texture coordinates, material layer and smooth normal exactly as tracing does; pixels where
+it is seen edge-on fall back to a traced ray. Sun, sky, bounce and reflection rays still go
+through the BVH, and the sea is handled after the hit as before. The game's own depth buffer
+cannot be used for this: the tracer runs at the first lit draw of the main view, before the
+game has drawn anything of it (that depth only exists after the mask has been used).
+Everything the pass changes in the GL state is put back; without `GL_ARB_shader_draw_parameters`
+or a complete framebuffer it logs why and the camera rays are traced. Default `trace`.
+
+Measured on two paused Apple Core views at 480x270 (`primary_probe.sh`, `primary_check.py`;
+tracer GPU time from `rt.py rtstat 3`, trace / depth alternated, raster pass included):
+
+| view | trace (GPU) trace / depth | BVH steps per pixel: camera rays | other rays |
+|---|---|---|---|
+| cost-probe view (rock + grass) | 6.17, 6.08 / 5.79, 5.34 ms | 43.7 -> 0 | 173.0 |
+| shore (sea + cliff + worm) | 2.98, 3.28 / 2.64, 2.68 ms | 30.4 -> 0 | 89.5 |
+
+So about 0.5 ms (9-15%) less tracer time at this size; the camera rays were a fifth to a
+quarter of the BVH work. Where the hits differ: 0.01% of the pixels (triangle edges), no pixel
+with a surface in one and sky in the other on the first view, 3 of 129600 on the shore. Raw
+sun visibility with `cloud_shadows = 0`: 0.8921 (trace) and 0.8922 (depth). Selftest against
+the CPU reference with `primary = depth`: hits disagree on 0.012-0.034% of pixels, sun on
+0.4% (trace in a similar view: 0.36%); one run whose start view differed gave 3.2% for the
+sun. Screenshots: `captures/primary_depth_view*.png` in main. Not measured above 480x270 (the
+saving should grow with the mask's pixel count, the raster pass with the triangle count).
 
 Screen-sized textures: 13 RGBA16F per scene camera before, 12 now (this frame's sky light
 shares a texture with the indirect-light filter's second temporary, which is first written

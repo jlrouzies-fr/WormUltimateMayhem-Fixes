@@ -107,6 +107,8 @@ void rt_set_soft(int samples, float radius_degrees, int filter_radius);
 /* Mask resolution relative to the viewport, and an upper limit on its pixel count (0 = keep
    the current limit). */
 void rt_set_scale(float scale, float max_pixels);
+/* 1: the camera rays' hits come from a raster pass of the same triangles (primary = depth); 0: traced */
+void rt_set_primary(int depth);
 /* Sky visibility (ambient occlusion): rays per pixel (0 = off), their reach in world units,
    and how strongly the result dims ambient light (0..1). bounce > 0 also gathers sunlight
    reflected by nearby surfaces with those rays; its value scales the light added. */

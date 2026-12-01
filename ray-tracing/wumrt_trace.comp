@@ -484,6 +484,49 @@ void main()
 }
 #else
 
+uniform int uPrimary;                   // 1: the camera ray's hit comes from the id buffer (primary = depth)
+uniform usampler2D uVis;                // that buffer (rt_core.c, vis_draw): x = instance + 1 (0 = nothing), y = triangle
+
+// The camera ray's hit from the id buffer: the one triangle the raster pass found at this
+// pixel's centre, intersected like hitTris does, so the distance, texture coordinates, material
+// and normals are those a traced ray finds. Returns -1 where the raster found nothing (sky), -2
+// where the triangle is seen edge-on or behind the eye (the caller traces instead).
+float visHit(ivec2 pix, vec3 o, vec3 d, out vec3 nWorld)
+{
+    nWorld = vec3(0.0);
+    uvec2 id = texelFetch(uVis, pix, 0).xy;
+    if (id.x == 0u) return -1.0;
+    uint index = id.x - 1u;
+    Inst I = insts[index];
+    vec4 o4 = vec4(o, 1.0);
+    vec3 oo = vec3(dot(I.r0, o4), dot(I.r1, o4), dot(I.r2, o4));
+    vec3 od = vec3(dot(I.r0.xyz, d), dot(I.r1.xyz, d), dot(I.r2.xyz, d));
+    Tri t = tris[id.y];
+    vec3 e1 = t.e1, e2 = t.e2;
+    vec3 p = cross(od, e2);
+    float det = dot(e1, p);
+    if (abs(det) < 1e-20) return -2.0;
+    float idet = 1.0 / det;
+    vec3 s = oo - t.v0;
+    float u = dot(s, p) * idet;
+    vec3 q = cross(s, e1);
+    float v = dot(od, q) * idet;
+    float tt = dot(e2, q) * idet;
+    if (!(tt > gTmin)) return -2.0;
+    // rasterised at the pixel centre, so the ray goes through the triangle; rounding can put it
+    // a hair outside an edge
+    u = clamp(u, 0.0, 1.0);
+    v = clamp(v, 0.0, 1.0 - u);
+    gUv0 = t.uv0; gUv1 = t.uv1; gUv2 = t.uv2;
+    gBary = vec2(u, v);
+    gTri = id.y;
+    gInst = int(index);
+    gLayer = I.albedo.w;
+    vec3 n = cross(e1, e2);
+    nWorld = I.r0.xyz * n.x + I.r1.xyz * n.y + I.r2.xyz * n.z;
+    return tt;
+}
+
 // Whether last frame's accumulated indirect light covers the surface point p: the same test
 // the temporal pass makes (wumrt_temporal.comp). Only such pixels may skip their sky rays.
 bool hasHistory(vec3 p)
@@ -514,7 +557,8 @@ void main()
 
     vec3 d = normalize(uBase + uDx * float(pix.x) + uDy * float(pix.y) - uEye);
     vec3 n;
-    float t = traceScene(uEye, d, 1e30, false, n);
+    float t = uPrimary > 0 ? visHit(pix, uEye, d, n) : -2.0;
+    if (t < -1.5) t = traceScene(uEye, d, 1e30, false, n);
     float vis = 1.0, dist = FAR;
     vec2 nOut = vec2(0.0);
     float sky = 1.0;
