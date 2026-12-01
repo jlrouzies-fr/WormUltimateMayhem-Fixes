@@ -200,6 +200,7 @@ moss_rock = 0         # short moss cushions on up-facing rock (0 = off)
 cloud_shadows = 0     # soft drifting cloud shadows, strength 0..1 (0 = off)
 cloud_scale = 160     # size of a cloud, world units
 cloud_speed = 6       # drift, world units a second
+hold_drift = 0        # 1 = cloud shadows, wind and auto exposure stay as they are (for comparisons; bisect_view.py sets it)
 frame_timer = 0 # 1 = log the GPU time per frame every 60 frames (timestamp queries)
 skin_wrap = 1   # worms: sunlight wraps past the shadow line, skin in shade stays warm (0 = off, the default)
 skin_translucency = 1 # worms: warm light through thin parts, traced (0 = off, the default; < 0 = debug view)
@@ -1559,6 +1560,16 @@ run, so how the band looks on real cuts is not verified yet.
   (`captures/coarse_afro_drift.png`: `scale = 1` against itself 30 s later differs as much as
   `1` against `0.25`). `bisect_view.py` now turns `cloud_shadows` and `auto_exposure` off for
   all its shots. What makes the hair look wrong to the user is not established yet.
+- **Hair at low tracing resolution: the mottling was drift, not the mask.** With `scale = 0.25`
+  a worm's afro looked mottled in a `bisect_view.py` sheet (`out/bis_q.png`). But cloud shadows
+  keep drifting while the game is paused, and the auto exposure follows them, so the same view
+  at the same settings changed between tiles shot seconds apart: `captures/coarse_afro_drift.png`
+  (scale 1 against scale 1 half a minute later differs as much as scale 1 against 0.25). Held
+  still, the afro at 0.25 matches scale 1 (RMS 1.6 to 2.0 of 255, against 1.1 for scale 1 against
+  itself; the same blotchiness and frame-to-frame flicker): `captures/coarse_afro_settled.png`.
+  `bisect_view.py` now sets `hold_drift = 1` for the whole sheet: cloud shadows and the wind
+  stop where they are and the auto exposure keeps the first tile's value (`--drift` for the old
+  behaviour).
 
 ## Shore
 

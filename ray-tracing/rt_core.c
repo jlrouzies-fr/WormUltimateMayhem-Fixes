@@ -300,6 +300,7 @@ static struct {
     float clearcoat;                                /* strength of the clear coat highlight (0 = off) */
     int reflect; float reflect_strength;            /* trace what the sea mirrors */
     int denoise;                                    /* filter passes for the indirect light */
+    int fresh_fill; GLint t_fresh;                  /* fresh_fill (rt_set_fresh_fill) */
     u32 last_cam, last_cam_frame;                   /* the scene camera whose draws are going on */
     int filter_radius;
     int sky_rays; float sky_dist, sky_strength;     /* sky visibility (ambient occlusion) */
@@ -311,6 +312,7 @@ static struct {
     float water_sun[3];                             /* towards the sun, for the sea's glints (water.cg) */
     GLint u_sun_col, u_sky_gain, u_fallback, u_gi, u_prev_vp, u_prev_eye, u_albedo, u_sky_atlas, u_sky_tint;
     GLint u_gi_rate;
+    int hold; double held_drift;                    /* hold_drift (rt_set_hold) */
     GLint u_cloud; float cloud[3];                 /* moss: cloud shadows: strength, size, speed (rt_set_clouds) */
     int gi_rate; float gi_far;                      /* cheaper indirect light: see rt_set_gi_rate */
     int gi_res;                                     /* 2: sky and bounce rays at a quarter of the pixels (gires_ready) */
@@ -2457,6 +2459,7 @@ static int load_program(void)
     R.t_hist = gl.GetUniformLocation(tprog, "uHist");
     R.t_prev_vp = gl.GetUniformLocation(tprog, "uPrevVP");
     R.t_prev_eye = gl.GetUniformLocation(tprog, "uPrevEye");
+    R.t_fresh = gl.GetUniformLocation(tprog, "uFresh");
     rt_stats.error = 0;
     rt_log("rt: compute programs ready");
     return 1;
@@ -3157,6 +3160,8 @@ static int trace(struct cam *c)
         {   /* moss: cloud shadows drift with the time (wrapped so the floats keep their precision) */
             double secs = qpc_us() * 1e-6, drift = R.cloud[2] * secs;
             drift -= floor(drift / 100000.0) * 100000.0;
+            if (R.hold && R.held_drift >= 0) drift = R.held_drift;     /* hold_drift: stay where they were */
+            R.held_drift = drift;
             gl.Uniform4f(R.u_cloud, R.cloud[0], R.cloud[1], (float)drift, (float)(drift * 0.45));
         }
         c->gi = gi;
@@ -3300,6 +3305,7 @@ static int trace(struct cam *c)
         gl.Uniform4f(R.t_hist, 1.0f - R.accum, hist ? 1.0f : 0.0f, R.accum > 0 ? 0.2f : 1.0f, 0.0f);
         gl.UniformMatrix4fv(R.t_prev_vp, 1, GL_FALSE, c->prev_vp);
         gl.Uniform3f(R.t_prev_eye, c->prev_eye[0], c->prev_eye[1], c->prev_eye[2]);
+        gl.Uniform4f(R.t_fresh, R.fresh_fill ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f);
         gl.BindImageTexture(1, c->raw, 0, GL_FALSE, 0, GL_READ_ONLY, GL_RGBA16F);
         gl.BindImageTexture(2, c->sky, 0, GL_FALSE, 0, GL_READ_ONLY, GL_RGBA16F);
         gl.BindImageTexture(4, c->acc[c->cur], 0, GL_FALSE, 0, GL_READ_ONLY, GL_RGBA16F);
@@ -3625,6 +3631,11 @@ void rt_set_reflections(int on, float strength)
     R.reflect_strength = strength < 0 ? 0 : strength > 8 ? 8 : strength;
 }
 
+void rt_set_fresh_fill(int on)
+{
+    R.fresh_fill = on;
+}
+
 void rt_set_denoise(int passes)
 {
     R.denoise = passes < 1 ? 1 : passes > 5 ? 5 : passes;
@@ -3632,6 +3643,12 @@ void rt_set_denoise(int passes)
 
 /* moss: cloud shadows over everything the sun lights: strength 0..1 (0 = off), size of a cloud
    in world units, drift speed in world units a second. */
+void rt_set_hold(int on)
+{
+    if (!on) R.held_drift = -1;
+    R.hold = on;
+}
+
 void rt_set_clouds(float strength, float size, float speed)
 {
     R.cloud[0] = strength < 0 ? 0 : strength > 1 ? 1 : strength;

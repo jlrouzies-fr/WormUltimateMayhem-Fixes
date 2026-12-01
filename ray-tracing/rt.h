@@ -129,10 +129,13 @@ void rt_set_gi_rate(int rate, float far_dist);
 /* 2: sky and bounce rays at a quarter of the pixels, filled in along surfaces; 1: every pixel */
 void rt_set_gi_res(int res);
 void rt_set_clouds(float strength, float size, float speed);   /* moss: cloud shadows (strength 0 = off) */
+void rt_set_hold(int on);   /* hold_drift: the cloud shadows stop where they are (for comparisons) */
 /* Trace what the sea mirrors, for the water shader; strength scales how reflective it is. */
 void rt_set_reflections(int on, float strength);
 /* How many filter passes the indirect light gets (each reaches twice as far as the last). */
 void rt_set_denoise(int passes);
+/* fresh_fill: pixels whose history was lost start from a same-surface average (wumrt_temporal.comp). */
+void rt_set_fresh_fill(int on);
 /* For the sea's draw: the reflection texture of the scene camera being drawn (0 = none).
    info: 1/width, 1/height of the view, strength. */
 GLuint rt_water_reflection(float *info);
