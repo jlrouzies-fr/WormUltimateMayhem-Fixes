@@ -1545,6 +1545,7 @@ static float grass_wind;                 /* wind sway of shells and border tufts
 static float blade_glow, blade_tip;      /* backlit blades (characters stream): glow, tip highlight */
 static float grass_patches;              /* painted colour patches over the grass (0 = none) */
 static float moss_rock_on;               /* moss: moss on rock tops, strength (0 = off) */
+static int shell_skip_alpha;             /* moss: 1 = no shell layers on alpha-tested or blended terrain draws (foliage cards) */
 
 /* Seconds, for the wind: wrapped every 2000 pi seconds (about 1.7 hours) so the shaders' sines
    keep their precision. */
@@ -1577,7 +1578,7 @@ static void draw_shells(u32 kind, GLenum mode, u32 first, u32 start, u32 end, u3
     LARGE_INTEGER t0, t1, freq;
     if (!vp || !fp || !vp->landscape || !vp->p_rt_shell || !fp->p_rt_shell) return;
     if (post_wants_terrain()) post_note_terrain(rt_terrain_hash(fp->tex0));   /* grade.c: which level */
-    if (n <= 0 || !(smode = rt_shell(fp->tex0, sh))) {
+    if (n <= 0 || (shell_skip_alpha && (gs.alpha_test || gs.blend)) || !(smode = rt_shell(fp->tex0, sh))) {
         if (fp->shell_on) {
             real_cgGLSetParameter4f(fp->p_rt_shell, 0, 0, 0, 0);
             update(fp->h);
@@ -2037,7 +2038,7 @@ static void read_settings(void)
     float wstyle = 0, sh5[5] = { 0, 0, 0, 0, 0 };
     float sh_height = 3.5f, sh_density = 0.3f, sh_width = 0.45f;
     int sh_shadow = 0;
-    float gr_wind = 0, gr_patches = 0, mr = 0;
+    float gr_wind = 0, gr_patches = 0, mr = 0, sh_skip = 0;
     int scatter = 0;
     float sc_density = 1.0f, sc_size = 1.0f;
     float sk_wrap = 0, sk_trans = 0, sk_depth = 4.0f, sk_rim = 0, sk_catch = 0, sk_contact = 0, sk_reach = 20.0f;
@@ -2104,6 +2105,7 @@ static void read_settings(void)
         else if (!strcmp(name, "blade_tip")) blade_tip = v;
         else if (!strcmp(name, "grass_patches")) gr_patches = v;
         else if (!strcmp(name, "moss_rock")) mr = v;
+        else if (!strcmp(name, "shell_skip_alpha")) sh_skip = v;
         else if (!strcmp(name, "frame_timer")) ftimer = v != 0;
         else if (!strcmp(name, "hide_hud")) hud = (int)v;
         else if (!strcmp(name, "water_style")) wstyle = v;
@@ -2169,6 +2171,7 @@ static void read_settings(void)
     grass_wind = gr_wind;
     grass_patches = gr_patches;
     moss_rock_on = mr;
+    shell_skip_alpha = sh_skip != 0;
     rt_set_moss_rock(mr);
     frame_timer_on = ftimer;
     if (hud != hide_hud) hud_logged = 0;
