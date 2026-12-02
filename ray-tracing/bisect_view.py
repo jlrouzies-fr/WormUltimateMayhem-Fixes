@@ -2,17 +2,17 @@
 Shoot the current (paused) view once per settings variant and put the shots in one labelled
 sheet, to find which setting causes something on screen.
 
-    python bisect_view.py OUT.png [X0 Y0 X1 Y1] NAME=VALUE[,NAME=VALUE...] ... [--drift]
+    python bisect_view.py OUT.png [X0 Y0 X1 Y1] NAME=VALUE[,NAME=VALUE...] ...
 
 Each argument after the optional crop box is one variant: the listed settings are changed in
 the sandbox's wumrt.ini for that shot only. The first tile is always the settings as they
 are. Everything is put back afterwards.
 
-For the whole sheet `hold_drift = 1` is set: what moves with the clock even while the game is
-paused (cloud shadows, wind on grass and shore) stays where it was, and the auto exposure stays
-at the value it had for the first tile, so the tiles differ only by their settings. Without
-this, cloud shadows drifting over a close-up make tiles shot seconds apart look different at
-the same settings (captures/coarse_afro_drift.png). --drift keeps the old behaviour.
+The light of a paused game still moves: cloud shadows drift and the auto exposure follows
+them, so two shots seconds apart differ with no setting changed. Both are therefore switched
+off for every shot (FROZEN below), unless a variant sets one of them itself. Pass --control to
+shoot the unchanged settings a second time at the end: if the first and last tiles differ,
+something else is still moving and the sheet proves nothing.
 """
 import re
 import subprocess
@@ -26,6 +26,7 @@ from ab_label import font
 
 HERE = Path(__file__).resolve().parent
 INI = HERE.parent.parent / "rt-sandbox" / "wumrt.ini"
+FROZEN = [("cloud_shadows", "0"), ("auto_exposure", "0")]   # these move while the game is paused
 
 
 def apply(text, changes):
@@ -42,22 +43,19 @@ def shot(path):
 
 def main():
     args = sys.argv[1:]
+    control = "--control" in args
+    args = [a for a in args if a != "--control"]
     out = Path(args.pop(0))
     box = None
     if len(args) >= 4 and all(a.lstrip("-").isdigit() for a in args[:4]):
         box = tuple(int(a) for a in args[:4]); args = args[4:]
-    drift = "--drift" in args
-    args = [a for a in args if a != "--drift"]
     original = INI.read_text()
-    held = original if drift else apply(original, [("hold_drift", "1")])
     tiles = []
+    plain = ("as it is", "as it is, again")
     try:
-        if not drift:
-            INI.write_text(held)
-            time.sleep(1.5)                 # let the harness read it: from here on nothing drifts
-        for label in ["as it is"] + args:
-            changes = [] if label == "as it is" else [tuple(c.split("=", 1)) for c in label.split(",")]
-            INI.write_text(apply(held, changes))
+        for label in ["as it is"] + args + (["as it is, again"] if control else []):
+            changes = [] if label in plain else [tuple(c.split("=", 1)) for c in label.split(",")]
+            INI.write_text(apply(original, FROZEN + changes))   # a variant's own value wins: it is applied last
             time.sleep(3.5)                 # the harness re-reads the file once a second; let the light settle
             img = shot(out.with_suffix(".tmp.png"))
             tiles.append((label, img.crop(box) if box else img))
