@@ -34,19 +34,20 @@ def main():
     frames = [Image.open(f"{prefix}_{i:03d}.png") for i in range(n)]
     masks = [puff_pixels(f) for f in frames]
     counts = np.array([int(m.sum()) for m in masks])
-    # a puff pixel set that vanishes: pixels present in frames i-1 and i+1 but not in i
-    drops = []
+    # a puff that vanishes for a frame: pixels that look like smoke in both neighbours but not in
+    # frame i. Counted for every frame; a frame is flagged when that count spikes well above the
+    # run's usual frame-to-frame change (bright sky in the mask only adds a steady background).
+    gone = [0] * n
     for i in range(1, n - 1):
-        both = masks[i - 1] & masks[i + 1]
-        nb = int(both.sum())
-        if nb >= 20:
-            gone = int((both & ~masks[i]).sum())
-            if gone > 0.5 * nb:
-                drops.append((i, nb, gone))
+        gone[i] = int((masks[i - 1] & masks[i + 1] & ~masks[i]).sum())
+    g = np.array(gone[1:n - 1]) if n > 2 else np.array([0])
+    base = float(np.median(g))
+    drops = [(i, gone[i], gone[i]) for i in range(1, n - 1) if gone[i] >= 40 and gone[i] > 4 * base + 20]
     print(f"{label}: {n} frames, puff pixels per frame: min {counts.min()} median {int(np.median(counts))} max {counts.max()}")
-    print(f"  frames where >50% of the puff pixels of both neighbours vanish: {len(drops)}"
-          + (": " + ", ".join(f"{i} ({g}/{b})" for i, b, g in drops[:12]) if drops else ""))
+    print(f"  vanished pixels per frame (in both neighbours, not in the frame): median {base:.0f} max {int(g.max())};"
+          f" frames flagged as a vanish: {len(drops)}" + (": " + ", ".join(f"{i} ({gn} px)" for i, gn, _ in drops[:12]) if drops else ""))
     print("  counts: " + " ".join(str(c) for c in counts))
+    print("  vanished: " + " ".join(str(x) for x in gone))
     # strip: up to 8 consecutive frames around the first drop (else around the max count)
     c = drops[0][0] if drops else int(counts.argmax())
     lo = max(0, min(c - 3, n - 8))

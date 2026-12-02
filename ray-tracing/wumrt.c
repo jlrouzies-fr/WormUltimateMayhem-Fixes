@@ -174,6 +174,10 @@ static float water_style;   /* stylised sea in water.cg: depth colour, shore foa
    waves, soft reflection on the wet band, sheen on wet rock, caustics on the shallow seabed. */
 static float shore_wet, shore_foam, shore_gloss, shore_sheen, caustics;
 static float wind_time(void);
+/* hold_drift = 1: everything that moves with the clock while the game is paused (cloud shadows,
+   wind on the grass and the shore, the auto exposure) stays as it is, so shots taken one after
+   another differ only by the settings changed between them (bisect_view.py turns it on). */
+static int hold_drift;
 static int n_rt_param_handles;
 static void *(__cdecl *real_cgGetFirstParameter)(void *, int);
 static void *(__cdecl *real_cgGetNextParameter)(void *);
@@ -1582,7 +1586,13 @@ static float wind_time(void)
     QueryPerformanceCounter(&c);
     QueryPerformanceFrequency(&f);
     t = (double)c.QuadPart / (double)f.QuadPart;
-    return (float)(t - floor(t / 6283.1853) * 6283.1853);
+    {
+        static float held = -1;
+        float w = (float)(t - floor(t / 6283.1853) * 6283.1853);
+        if (hold_drift && held >= 0) return held;
+        held = w;
+        return w;
+    }
 }
 static double shell_cpu_us;             /* time spent in draw_shells this frame */
 static u32 shell_draws, shell_verts, shell_draws_last, shell_verts_last, shell_draws_frame;
@@ -2067,6 +2077,7 @@ static void read_settings(void)
     int gi = 0, refl = 0, denoise = 3, spec = 0, gi_rate = 1, primary = 0, gi_res = 1;
     char word[16];
     float cl_strength = 0, cl_scale = 160.0f, cl_speed = 6.0f;      /* moss: cloud shadows */
+    int hold = 0;                                                   /* hold_drift */
     float gi_far = 0.0f;
     float spec_strength = 1.0f, bump = 0.0f, clearcoat = 0.0f;
     int smooth = 1, shells = 0, ftimer = 0, hud = 0;
@@ -2093,6 +2104,7 @@ static void read_settings(void)
     while (fgets(line, sizeof line, f)) {
         if (sscanf(line, " primary = %15[a-z]", word) == 1) { primary = !strcmp(word, "depth"); continue; }
         if (sscanf(line, " %31[A-Za-z_] = %f", name, &v) != 2) continue;
+        if (!strcmp(name, "hold_drift")) hold = v != 0;     /* (post.c reads it too) */
         if (post_setting(name, v)) continue;
         if (!strcmp(name, "rt")) on = v != 0;
         else if (!strncmp(name, "fx", 2)) fx_setting(name, v);
@@ -2186,6 +2198,8 @@ static void read_settings(void)
     rt_set_gi_res(gi_res);
     rt_set_primary(primary);
     rt_set_clouds(cl_strength, cl_scale, cl_speed);
+    rt_set_hold(hold);
+    hold_drift = hold;
     rt_set_reflections(refl, refl_strength);
     rt_set_denoise(denoise);
     rt_set_specular(spec, spec_strength);
