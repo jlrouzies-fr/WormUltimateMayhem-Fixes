@@ -312,6 +312,7 @@ static struct {
     float water_sun[3];                             /* towards the sun, for the sea's glints (water.cg) */
     GLint u_sun_col, u_sky_gain, u_fallback, u_gi, u_prev_vp, u_prev_eye, u_albedo, u_sky_atlas, u_sky_tint;
     GLint u_gi_rate;
+    int hold; double held_drift;                    /* hold_drift (rt_set_hold) */
     GLint u_cloud; float cloud[3];                 /* moss: cloud shadows: strength, size, speed (rt_set_clouds) */
     int gi_rate; float gi_far;                      /* cheaper indirect light: see rt_set_gi_rate */
     int gi_res;                                     /* 2: sky and bounce rays at a quarter of the pixels (gires_ready) */
@@ -3158,6 +3159,8 @@ static int trace(struct cam *c)
         {   /* moss: cloud shadows drift with the time (wrapped so the floats keep their precision) */
             double secs = qpc_us() * 1e-6, drift = R.cloud[2] * secs;
             drift -= floor(drift / 100000.0) * 100000.0;
+            if (R.hold && R.held_drift >= 0) drift = R.held_drift;     /* hold_drift: stay where they were */
+            R.held_drift = drift;
             gl.Uniform4f(R.u_cloud, R.cloud[0], R.cloud[1], (float)drift, (float)(drift * 0.45));
         }
         c->gi = gi;
@@ -3635,6 +3638,12 @@ void rt_set_denoise(int passes)
 
 /* moss: cloud shadows over everything the sun lights: strength 0..1 (0 = off), size of a cloud
    in world units, drift speed in world units a second. */
+void rt_set_hold(int on)
+{
+    if (!on) R.held_drift = -1;
+    R.hold = on;
+}
+
 void rt_set_clouds(float strength, float size, float speed)
 {
     R.cloud[0] = strength < 0 ? 0 : strength > 1 ? 1 : strength;

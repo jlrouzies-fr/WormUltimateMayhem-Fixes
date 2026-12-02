@@ -120,6 +120,7 @@ static struct {
     float dof, dof_range, dof_near, dof_speed, dof_focus;
     float glare, glare_size;
     float auto_exposure, auto_key; int grade_auto;
+    int hold;                       /* hold_drift: the auto exposure stops adapting */
     int timer;
 } S = { 0, 0, 0, 1, 1.0f, 1.0f, 0.6f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.5f, 5, 0.0f, 1.0f, 0.3f, 0.15f, 0 };
 
@@ -133,7 +134,7 @@ void post_settings_begin(void)
     S.bloom = 0.0f; S.bloom_threshold = 1.0f; S.bloom_knee = 0.5f; S.bloom_levels = 5;
     S.dof = 0.0f; S.dof_range = 1.0f; S.dof_near = 0.15f; S.dof_speed = 0.15f; S.dof_focus = 0.0f;
     S.glare = 0.0f; S.glare_size = 1.0f;
-    S.auto_exposure = 0.0f; S.auto_key = 0.35f; S.grade_auto = 0;
+    S.auto_exposure = 0.0f; S.auto_key = 0.35f; S.grade_auto = 0; S.hold = 0;
     S.timer = 0;
     gr_on = 0; gr_speed = 0.04f; gr_loaded = 0;     /* grade.c: wumrt_grades.ini is read again too */
 }
@@ -160,6 +161,7 @@ int post_setting(const char *name, float v)
     else if (!strcmp(name, "glare")) S.glare = v;
     else if (!strcmp(name, "glare_size")) S.glare_size = v;
     else if (!strcmp(name, "auto_exposure")) S.auto_exposure = v;
+    else if (!strcmp(name, "hold_drift")) S.hold = v != 0;
     else if (!strcmp(name, "auto_key")) S.auto_key = v;
     else if (!strcmp(name, "grade_auto")) S.grade_auto = v != 0;
     else if (!strcmp(name, "aa")) S.aa = v != 0;
@@ -482,7 +484,7 @@ static void common_uniforms(GLuint prog, u32 dw, u32 dh, u32 sw, u32 sh)
     set4(prog, "uGrade", mood_warm(), S.vignette, S.bloom, S.dither ? 1.0f : 0.0f);
     /* at night (grade_auto) auto exposure only darkens: brightening a night scene lifts it to grey
        and pushes bright unlit sprites (smoke puffs) into the shoulder, flat cream */
-    set4(prog, "uAuto", S.auto_exposure, S.auto_key > 0.01f ? S.auto_key : 0.01f, 0.04f,
+    set4(prog, "uAuto", S.auto_exposure, S.auto_key > 0.01f ? S.auto_key : 0.01f, S.hold ? 0.0f : 0.04f,
          S.grade_auto ? 1.25f - 0.25f * F.night : 1.25f);
     set4(prog, "uBloom", S.bloom_threshold, S.bloom_knee, 0, 0);
     set4(prog, "uFrame", S.dof_speed, (float)(F.frame & 1023), 0, 0);
