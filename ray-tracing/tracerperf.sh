@@ -37,7 +37,8 @@ py -3 rt.py key esc; sleep 2
 # the profile is a mean over 120 frames: skip the window the switch fell in, take the next one
 prof() { n0=$(grep -c "GPU per pass" "$LOG"); for k in $(seq 1 40); do [ $(grep -c "GPU per pass" "$LOG") -ge $((n0 + 2)) ] && break; sleep 1; done
          grep "GPU per pass" "$LOG" | tail -1 | sed 's/.*mean of 120 frames: //'; }
-for v in game worm; do
+VIEWS=${VIEWS:-"game worm"}
+for v in $VIEWS; do
   if [ $v = game ]; then py -3 rt.py freecam set $GAME >/dev/null; else py -3 rt.py freecam set $WORM >/dev/null; fi
   sleep 8
   echo "== $v view"
@@ -51,8 +52,8 @@ for v in game worm; do
   py -3 giq.py $VARIANTS 2>&1 | sed 's/^/  /'
   py -3 bisect_view.py "out/tp_${TAG}_$v.png" $VARIANTS >/dev/null 2>&1 && echo "  sheet out/tp_${TAG}_$v.png"
 done
-# sun_probes in motion: the same orbit with it off and on, a shot mid-orbit
-for sp in 0 1; do
+# sun_probes in motion: the same orbit with it off and on, a shot mid-orbit (MOTION=0 skips it)
+for sp in $([ "${MOTION:-1}" = 1 ] && echo 0 1); do
   cp out/tp_ini_base "$INI"; setini sun_probes $sp; sleep 3
   py -3 rt.py freecam set $GAME >/dev/null; sleep 4
   for k in 1 2 3 4 5 6; do py -3 rt.py freecam orbit 3 0 >/dev/null; done

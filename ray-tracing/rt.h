@@ -138,6 +138,7 @@ void rt_set_sun_probes(int n);
    known (closest-hit rays). 0 = off (default). */
 void rt_set_trav_skip(int on);
 void rt_set_clouds(float strength, float size, float speed);   /* moss: cloud shadows (strength 0 = off) */
+void rt_set_hold(int on);   /* hold_drift: the cloud shadows stop where they are (for comparisons) */
 /* Trace what the sea mirrors, for the water shader; strength scales how reflective it is. */
 void rt_set_reflections(int on, float strength);
 /* How many filter passes the indirect light gets (each reaches twice as far as the last). */
