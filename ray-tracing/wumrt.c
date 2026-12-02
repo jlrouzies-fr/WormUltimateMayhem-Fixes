@@ -1345,6 +1345,8 @@ static void before_draw(u32 kind, GLenum mode, u32 first, u32 count, GLenum ityp
         if (!caster && !lit) cls = vp->water ? POST_WATER : vp->effect ? POST_EFFECT : POST_UNLIT;
         if (vp->p_view && (vp->have & 2)) cls |= POST_HAS_VIEW;
         post_before_draw(cls, (vp->have & 2) ? vp->view : NULL);
+    } else if (!fp && gs.blend && kind == 1 && mode == 0x0007 /* GL_QUADS */) {
+        post_before_draw(POST_UNLIT | POST_FIXED, NULL);   /* post_ff (post.c): the game's smoke puffs */
     }
     if (caster) sky_phase = 1;
     else if (lit) sky_phase = 0;
@@ -1545,6 +1547,7 @@ static float grass_wind;                 /* wind sway of shells and border tufts
 static float blade_glow, blade_tip;      /* backlit blades (characters stream): glow, tip highlight */
 static float grass_patches;              /* painted colour patches over the grass (0 = none) */
 static float moss_rock_on;               /* moss: moss on rock tops, strength (0 = off) */
+static float shell_foot;                 /* moss: 1 = a blade pixel reads the traced light at its own foot */
 static int shell_skip_alpha;             /* moss: 1 = no shell layers on alpha-tested or blended terrain draws (foliage cards) */
 
 /* Seconds, for the wind: wrapped every 2000 pi seconds (about 1.7 hours) so the shaders' sines
@@ -1596,7 +1599,7 @@ static void draw_shells(u32 kind, GLenum mode, u32 first, u32 start, u32 end, u3
         if (smode == 2) real_cgGLSetParameter4f(fp->p_rt_wind, wind_time(), 0, 0, moss_rock_on);   /* moss: no sway, no patches */
         else real_cgGLSetParameter4f(fp->p_rt_wind, wind_time(), grass_wind, grass_patches, 0);
     }
-    if (fp->p_rt_blade) real_cgGLSetParameter4f(fp->p_rt_blade, smode == 2 ? 0 : blade_glow, blade_tip, 0, 0);
+    if (fp->p_rt_blade) real_cgGLSetParameter4f(fp->p_rt_blade, smode == 2 ? 0 : blade_glow, blade_tip, shell_foot, 0);
     for (i = n; i >= 1; i--) {
         float t = (float)i / (float)n;
         real_cgGLSetParameter4f(vp->p_rt_shell, t * shell_height * sh[0], 0, 0, 0);
@@ -1768,6 +1771,9 @@ PROC rt_real_proc(const char *name)
 }
 
 /* ---- frame end: screenshots, capture, commands ---------------------------------- */
+static int burst_left, burst_i;            /* rt.py burst: frames still to save, next number */
+static char burst_path[260];
+
 static void screenshot(HDC hdc, const char *path)
 {
     RECT rc;
@@ -1838,7 +1844,12 @@ static void on_frame_end(HDC hdc)
         ctl->hwnd = (u32)game_hwnd;
         logmsg("first swap, window %p", (void *)game_hwnd);
     }
-    if (capturing) {
+    if (burst_left > 0) {      /* rt.py burst: one screenshot per presented frame */
+        char p[300];
+        snprintf(p, sizeof p, burst_path, burst_i++);
+        screenshot(hdc, p);
+        if (--burst_left == 0) ctl->ack_seq = ctl->cmd_seq;
+    } else if (capturing) {
         u32 end = 0x21444E45;   /* 'END!' */
         fwrite(&end, 4, 1, capf);
         fclose(capf);
@@ -1850,7 +1861,16 @@ static void on_frame_end(HDC hdc)
         char path[260];
         memcpy(path, ctl->path, sizeof path);
         path[sizeof path - 1] = 0;
-        if (ctl->cmd == CMD_SCREENSHOT) {
+        if (ctl->cmd == CMD_SCREENSHOT && strstr(path, "%03d") && !strchr(strstr(path, "%03d") + 1, '%') &&
+            ctl->arg[0] >= 2 && ctl->arg[0] <= 300) {
+            /* burst: arg[0] consecutive frames into path (with %03d for the frame number) */
+            char p[300];
+            memcpy(burst_path, path, sizeof burst_path);
+            burst_i = 0; burst_left = (int)ctl->arg[0];
+            snprintf(p, sizeof p, burst_path, burst_i++);
+            screenshot(hdc, p);
+            burst_left--;
+        } else if (ctl->cmd == CMD_SCREENSHOT) {
             screenshot(hdc, path);
             ctl->ack_seq = ctl->cmd_seq;
         } else if (ctl->cmd == CMD_RT) {
@@ -2028,6 +2048,7 @@ static void read_settings(void)
     float v, radius = 1.0f, scale = 1.0f, sky_reach = 80.0f, sky_strength = 0.7f, bounce = 0.0f, max_mp = 4.0f, accum = 0.95f;
     float gi_sky = 1.0f, gi_bounce = 0.7f, gi_tint = 0.5f, refl_strength = 1.0f;
     int gi = 0, refl = 0, denoise = 3, spec = 0, gi_rate = 1, primary = 0, gi_res = 1;
+    float gi_res_fill = 0.25f;
     char word[16];
     float cl_strength = 0, cl_scale = 160.0f, cl_speed = 6.0f;      /* moss: cloud shadows */
     int hold = 0;                                                   /* hold_drift */
@@ -2037,7 +2058,7 @@ static void read_settings(void)
     float wstyle = 0, sh5[5] = { 0, 0, 0, 0, 0 };
     float sh_height = 3.5f, sh_density = 0.3f, sh_width = 0.45f;
     int sh_shadow = 0;
-    float gr_wind = 0, gr_patches = 0, mr = 0, sh_skip = 0;
+    float gr_wind = 0, gr_patches = 0, mr = 0, sh_foot = 0, sh_skip = 0;
     int scatter = 0;
     float sc_density = 1.0f, sc_size = 1.0f;
     float sk_wrap = 0, sk_trans = 0, sk_depth = 4.0f, sk_rim = 0, sk_catch = 0, sk_contact = 0, sk_reach = 20.0f;
@@ -2080,6 +2101,7 @@ static void read_settings(void)
         else if (!strcmp(name, "gi_tint")) gi_tint = v;
         else if (!strcmp(name, "gi_rate")) gi_rate = (int)v;
         else if (!strcmp(name, "gi_res")) gi_res = (int)v;
+        else if (!strcmp(name, "gi_res_fill")) gi_res_fill = v;
         else if (!strcmp(name, "primary")) primary = v != 0;
         else if (!strcmp(name, "cloud_shadows")) cl_strength = v;
         else if (!strcmp(name, "cloud_scale")) cl_scale = v;
@@ -2103,6 +2125,7 @@ static void read_settings(void)
         else if (!strcmp(name, "blade_tip")) blade_tip = v;
         else if (!strcmp(name, "grass_patches")) gr_patches = v;
         else if (!strcmp(name, "moss_rock")) mr = v;
+        else if (!strcmp(name, "shell_foot")) sh_foot = v;
         else if (!strcmp(name, "shell_skip_alpha")) sh_skip = v;
         else if (!strcmp(name, "frame_timer")) ftimer = v != 0;
         else if (!strcmp(name, "hide_hud")) hud = (int)v;
@@ -2149,7 +2172,7 @@ static void read_settings(void)
     rt_set_accumulate(accum);
     rt_set_gi(gi, gi_sky, gi_bounce, gi_tint);
     rt_set_gi_rate(gi_rate, gi_far);
-    rt_set_gi_res(gi_res);
+    rt_set_gi_res(gi_res, gi_res_fill);
     rt_set_primary(primary);
     rt_set_clouds(cl_strength, cl_scale, cl_speed);
     rt_set_hold(hold);
@@ -2168,6 +2191,7 @@ static void read_settings(void)
     grass_wind = gr_wind;
     grass_patches = gr_patches;
     moss_rock_on = mr;
+    shell_foot = sh_foot;
     shell_skip_alpha = sh_skip != 0;
     rt_set_moss_rock(mr);
     frame_timer_on = ftimer;

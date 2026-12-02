@@ -1,12 +1,13 @@
 #version 430
 // gi_res = 2: indirect light traced at a quarter of the pixels (see uGiRes in wumrt_trace.comp).
-// The tracer traced sky and bounce rays only on this frame's 2 x 2 parity grid and wrote
+// The tracer traced sky and bounce rays only on one 2 x 2 parity grid per tile and wrote
 // sky = -4 everywhere else; this pass fills those pixels from the traced ones around them,
 // weighted by how well each lies on the pixel's own surface (distance from its tangent
 // plane), how alike the normals are and how far it is, then applies every pixel's own contact
-// shadow (characters). Its output is the sky image the temporal pass reads, so nothing after
-// it changes. The grid moves every frame, so a still view gathers every pixel's own rays over
-// four frames in the temporal pass.
+// shadow (characters). Its output is the sky image the temporal pass reads. A filled value is
+// mostly its neighbours' light, so the temporal pass takes it as a weaker sample than a traced
+// one (sky + 2 marks it; uHist.w there): every pixel traces its own rays every 4th frame and
+// those carry most of the weight, which keeps the light as steady as with every pixel tracing.
 layout(local_size_x = 8, local_size_y = 8) in;
 
 layout(rgba16f, binding = 0) uniform writeonly image2D uOut;    // x = sky visibility, yzw = indirect light
@@ -15,7 +16,6 @@ layout(rgba16f, binding = 2) uniform readonly image2D uGeom;    // the tracer's 
 layout(r16f, binding = 3) uniform readonly image2D uCs;         // contact shadow factor per pixel
 
 uniform vec3 uEye, uBase, uDx, uDy;     // ray through pixel (x, y): uBase + x*uDx + y*uDy - uEye
-uniform vec4 uGiRes;                    // yz = this frame's grid
 
 const float FAR = 60000.0;
 
@@ -48,7 +48,6 @@ void main()
     vec3 n = octDecode2(g.zw);
     vec3 P = worldAt(pix, z);
     float tol = 0.02 * z + 0.3;         // as the temporal pass's same-surface test
-    ivec2 o = ivec2(uGiRes.yz);
     vec4 acc = vec4(0.0), near = vec4(-1.0, 0.0, 0.0, 0.0);
     float wsum = 0.0, nearDz = 1e30;
     int kept = 0;
@@ -58,12 +57,11 @@ void main()
             for (int dx = -r; dx <= r; dx++) {
                 if (max(abs(dx), abs(dy)) != r) continue;
                 ivec2 q = pix + ivec2(dx, dy);
-                if (((q.x - o.x) & 1) != 0 || ((q.y - o.y) & 1) != 0) continue;
                 if (q.x < 0 || q.y < 0 || q.x >= size.x || q.y >= size.y) continue;
                 vec4 qg = imageLoad(uGeom, q);
                 if (qg.y >= FAR * 0.99) continue;           // sky there
                 vec4 s = imageLoad(uIn, q);
-                if (s.x < -3.5) continue;
+                if (s.x < -3.5) continue;                   // not traced this frame either
                 if (s.x < -0.5) { kept++; continue; }       // gi_rate: kept its history this frame
                 float dz = abs(qg.y - z);
                 if (dz < nearDz) { nearDz = dz; near = s; }
@@ -81,6 +79,6 @@ void main()
     if (wsum > 1e-4) res = acc / wsum;
     else if (kept > 0) res = vec4(-1.0, 0.0, 0.0, 0.0);    // neighbours kept their history: so does this pixel
     else res = near;                    // nothing on the same surface: the nearest in depth (or -1: none at all)
-    if (res.x >= 0.0) res *= cs;
+    if (res.x >= 0.0) { res *= cs; res.x += 2.0; }        // filled (see above)
     imageStore(uOut, pix, res);
 }

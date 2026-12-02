@@ -198,6 +198,7 @@ grass_wind = 0        # wind sway of the shells and the border tufts (0 = still,
 grass_patches = 0     # painted colour patches over the grass (0 = one flat green, 1 = full)
 moss_rock = 0         # short moss cushions on up-facing rock (0 = off)
 shell_skip_alpha = 0  # 1 = no shell layers on alpha-tested or blended terrain draws (stops a square of blades on foliage cards; main's ini sets 1)
+shell_foot = 0        # 1 = a blade takes the traced light at its own foot (meant to stop shadows flickering on the grass)
 cloud_shadows = 0     # soft drifting cloud shadows, strength 0..1 (0 = off)
 cloud_scale = 160     # size of a cloud, world units
 cloud_speed = 6       # drift, world units a second
@@ -595,7 +596,14 @@ by the game's overlay). Their GPU cost was not separable from the shared GPU's n
 in further steps of the square root of two, so the blades cover the whole map, bigger in the
 distance (they used to fade out there; before/after `captures/shells_far_compare.png`, crop
 `captures/shells_far_crop.png`). The ground under the blades is darkened. A blade pixel reads the traced light of the ground behind it
-(the mask's distance check allows for the layer's height along the line of sight).
+(the mask's distance check allows for the layer's height along the line of sight). With `shell_foot = 1`
+a blade pixel instead reads the traced light at its own foot: the point its layer was pushed out
+from, put on screen through the projection (x/z and y/z of the eye-space position change
+linearly across the screen, so their screen derivatives give the scale). Its distance is exact,
+so the mask's distance check holds; the old guess (the ground behind, as if flat) missed it on
+slopes, at grazing views and with the coarse mask, and such pixels fell back to full sun, which
+showed as blades blinking lit inside shadows while the camera moved or the wind swayed them.
+Where the foot is hidden or off screen, the old lookup is used.
 
 Cost, 1080p, paused view of Apple Core Island with 50 grass draws (800 extra draws for 16
 layers): 0.4 to 0.7 ms of CPU per frame; GPU time is within the noise of the shared GPU
