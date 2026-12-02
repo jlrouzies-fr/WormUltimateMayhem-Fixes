@@ -270,7 +270,7 @@ UNIFORMS = ("float4 inWPos : WPOS,\n\t\t\t\t\t\tuniform sampler2D rtMask,\n\t\t\
             "\t\t\t\t\t\tuniform float4 rtRelief,\n")
 CALL = "RtLight( rtMask, rtBounce, rtRefl, rtParams, rtParams2, inWPos, length( inPos ), %s, %s, rtAmbient, rtSpec )"
 CALL_FF = CALL % ("lightAmbientCol", "lightDiffuseCol")
-CALL_LS = (CALL % ("globalAmbient", "globalDiffuse")).replace("length( inPos )", "length( inPos ) + rtShellDepth")
+CALL_LS = (CALL % ("globalAmbient", "globalDiffuse")).replace("inWPos, length( inPos )", "float4( rtShellW, inWPos.zw ), rtShellEye")
 DECL = "\tfloat3 rtAmbient;\n\tfloat3 rtSpec;\n\tfloat rtSun = "
 
 # Shell layers for grass and moss (terrain only). See the comment inside.

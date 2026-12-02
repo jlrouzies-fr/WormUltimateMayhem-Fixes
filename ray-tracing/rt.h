@@ -129,6 +129,7 @@ void rt_set_gi_rate(int rate, float far_dist);
 /* 2: sky and bounce rays at a quarter of the pixels, filled in along surfaces; 1: every pixel */
 void rt_set_gi_res(int res);
 void rt_set_clouds(float strength, float size, float speed);   /* moss: cloud shadows (strength 0 = off) */
+void rt_set_hold(int on);   /* hold_drift: the cloud shadows stop where they are (for comparisons) */
 /* Trace what the sea mirrors, for the water shader; strength scales how reflective it is. */
 void rt_set_reflections(int on, float strength);
 /* How many filter passes the indirect light gets (each reaches twice as far as the last). */
