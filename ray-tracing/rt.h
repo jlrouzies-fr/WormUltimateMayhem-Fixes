@@ -175,6 +175,7 @@ int rt_dump_textures(const char *prefix);
    relative to the settings, if it does. */
 int rt_shell(u32 tex, float *out);   /* 0 = no shells, 1 = grass/moss, 2 = moss on rock tops */
 int rt_tex_see_through(u32 tex);     /* moss: shell_skip_alpha = 2: 1 = the texture has see-through parts */
+int rt_mesh_shell(u32 tex, float *out);   /* moss: object meshes (mesh_shells): 0 = none, 1 = grass/moss */
 void rt_set_moss_rock(float strength);
 void rt_set_decor(float flowers, float mushrooms, float seashells, float vines);   /* moss decor (0 = off) */   /* moss: moss on rock tops (0 = off) */
 /* Characters (wumrt_characters.ini, same hash): what a texture is on the worms. 0 = nothing,
