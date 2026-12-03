@@ -126,8 +126,6 @@ void rt_set_gi(int on, float sky_gain, float bounce_gain, float tint);
    every 2nd frame, every 4th (the rest keep their accumulated value); far_dist > 0 halves the
    sky rays of pixels farther than that (world units). */
 void rt_set_gi_rate(int rate, float far_dist);
-/* 2: sky and bounce rays at a quarter of the pixels, filled in along surfaces; 1: every pixel */
-void rt_set_gi_res(int res);
 /* gpu_profile = 1: GPU time of each tracer pass (trace, temporal, filter, indirect-light passes,
    effects lights), logged as a mean every 120 frames. Off by default. */
 void rt_set_gpu_profile(int on);
@@ -138,7 +136,6 @@ void rt_set_sun_probes(int n);
    known (closest-hit rays). 0 = off (default). */
 void rt_set_trav_skip(int on);
 void rt_set_clouds(float strength, float size, float speed);   /* moss: cloud shadows (strength 0 = off) */
-void rt_set_hold(int on);   /* hold_drift: the cloud shadows stop where they are (for comparisons) */
 /* Trace what the sea mirrors, for the water shader; strength scales how reflective it is. */
 void rt_set_reflections(int on, float strength);
 /* How many filter passes the indirect light gets (each reaches twice as far as the last). */
@@ -206,8 +203,6 @@ void rt_set_light(const float *sun_rgb, const float *ambient_rgb);
 void rt_set_water(float height);
 /* The direction towards the sun the tracer used last (for the sea's glints). */
 void rt_water_sun(float *s);
-/* The sea plane's height, and whether the sea was drawn in the last frames (shore effects). */
-int rt_water_height(float *y);
 /* Size (bounding-box diagonal, object space) of the vertex buffer a draw uses; 0 if unknown. */
 float rt_mesh_extent(const struct rt_draw *d);
 /* The sky is copied into six square views around the camera by drawing the game's own sky

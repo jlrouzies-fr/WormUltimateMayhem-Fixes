@@ -7,8 +7,9 @@ light), the glossy reflection rays (with their own sun ray) and the sea's mirror
     python steps2.py [VARIANT.comp ...]
 
 Run with the sandbox game paused on the view to measure. Each file (default: this copy's
-wumrt_trace.comp) is instrumented, swapped in live three times (each pass reads back four
-counters through the raw mask), and the live shader is put back at the end.
+wumrt_trace.comp) is instrumented, swapped in live six times (each pass reads back two counters
+through the raw mask's normal channels; sun and distance stay intact, see instrument()), and the
+live shader is put back at the end.
 """
 import re
 import struct
@@ -62,27 +63,33 @@ def instrument(src, out):
     s = rep(s, "                vec3 rd = reflect(d, n), rn;\n", "                gPh = 4;\n                vec3 rd = reflect(d, n), rn;\n")
     s = rep(s, "            vec3 pw = uEye + d * tw + vec3(0.0, 0.02 + 2e-4 * tw, 0.0);\n",
             "            gPh = 5;\n            vec3 pw = uEye + d * tw + vec3(0.0, 0.02 + 2e-4 * tw, 0.0);\n")
-    pick = {"A": "vec4(gS[0], gS[1], gS[2], gS[3])",
-            "B": "vec4(gS[4], gS[5], gR[4], gR[5])",
-            "C": "vec4(gR[0], gR[1], gR[2], gR[3])"}[out]
+    # Two counters per pass, in the normal's channels: the sun visibility (x) and the distance (y)
+    # stay, because the temporal pass and the filters carry them into next frame's history, and
+    # everything that reads that history (gi_rate's block skipping, sun_probes' early exit) must
+    # keep working while it is counted. (The first version wrote the counters over x and y, as
+    # steps.py does: on 2026-12-02 sky rays came out at 1.30 per pixel = every surface pixel
+    # tracing both with gi_rate = 2 on, and sun_probes never fired.)
+    k = int(out)                               # pass 0..5
+    arr, i = ("gS", 2 * k) if k < 3 else ("gR", 2 * (k - 3))
     s = rep(s, "    imageStore(uMask, pix, vec4(vis, dist, nOut));\n",
-            f"    imageStore(uMask, pix, {pick} / 16.0);\n")
+            f"    imageStore(uMask, pix, vec4(vis, dist, float({arr}[{i}]) / 16.0, float({arr}[{i + 1}]) / 16.0));\n")
     return s
 
 
 def grab(c, src, out):
     reload(c, instrument(src, out))          # waits for the background compile (steps.py)
-    vals = []
-    for flag in (0x100, 0x300):
+    acc = np.zeros(2)
+    for _ in range(3):                         # three frames (gi_rate alternates its blocks)
         raw = HERE / "out" / "steps2.wrtf"
-        c.arg[0] = flag
+        c.arg[0] = 0x300                       # the raw mask's third and fourth channels
         rt.command(c, 7, raw)
         d = raw.read_bytes()
         _, w, h = struct.unpack_from("<3I", d, 0)
         m = np.frombuffer(d, dtype="<f4", offset=12).reshape(h, w, 2) * 16.0
         raw.unlink()
-        vals += [float(m[..., 0].mean()), float(m[..., 1].mean())]
-    return vals
+        acc += [float(m[..., 0].mean()), float(m[..., 1].mean())]
+        time.sleep(0.2)
+    return list(acc / 3)
 
 
 def main():
@@ -92,9 +99,9 @@ def main():
     try:
         for f in files:
             src = f.read_text(encoding="utf-8")
-            a, b, r = grab(c, src, "A"), grab(c, src, "B"), grab(c, src, "C")
-            steps = a + b[:2]
-            rays = r + b[2:]
+            v = [grab(c, src, str(k)) for k in range(6)]
+            steps = v[0] + v[1] + v[2]
+            rays = v[3] + v[4] + v[5]
             tot_s, tot_r = sum(steps), sum(rays)
             print(f"{f.name}: per pixel, steps (nodes + triangles) and rays")
             for i, n in enumerate(NAMES):
