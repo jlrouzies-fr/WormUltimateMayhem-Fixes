@@ -253,6 +253,15 @@ def rtstat(c, seconds):
     print(f"mask {last['mask_w']}x{last['mask_h']}, {last['traces']} trace(s) per frame, sun samples {last['samples']}, "
           f"radius {c.rt_radius:.2f} deg, sun direction ({c.rt_sun[0]:.3f}, {c.rt_sun[1]:.3f}, {c.rt_sun[2]:.3f})")
     print(f"memory: BVH pools {last['pool_bytes'] / 1e6:.1f} MB, buffer mirror {last['shadow_bytes'] / 1e6:.1f} MB")
+    r = list(c.reserved)
+    if r[0] == 0x50555047:              # 'GPUP' (textures): per-pass GPU times, read-only
+        if r[1]:
+            names = ["trace", "gi_res fill", "temporal", "filter", "indirect-light passes", "effects lights"]
+            parts = ", ".join(f"{n} {v / 1000:.2f}" for n, v in zip(names, r[2:8]))
+            print(f"GPU per pass (last 120 frames, ms): {parts}; total {sum(r[2:8]) / 1000:.2f} ({r[1]} windows)")
+        else:
+            print("GPU per pass: not measured (gpu_profile = 0)")
+        print(f"whole frame GPU: {r[8] / 1000:.2f} ms (mean of 60)" if r[8] else "whole frame GPU: not measured (frame_timer = 0)")
 
 
 def mask_png(raw_path, png_path):

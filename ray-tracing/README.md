@@ -227,6 +227,10 @@ prop_contact_reach = 6   # band width beyond the foot (world units; wider for ta
 prop_contact_bleed = 0.5 # how much of the prop's colour the band takes
 prop_contact_skirt = 4   # height of the darker foot on the prop itself (at most 35% of its height)
 prop_contact_far = 400   # only props this close to the camera (24 nearest), fading out over the last quarter
+mat_look = 0         # B4: wood / metal / stone answer the sun like film materials (0 = off, the default; < 0 = kinds painted orange / cyan / violet)
+mat_look_wood = 1    # warm sheen along the grain
+mat_look_metal = 1   # tighter highlight + a rim of mirrored sky
+mat_look_stone = 1   # broad soft highlight on faces that look up
 foliage_glow = 0     # leaves and grass cut-outs glow warm green with the sun behind them (0 = off, the default; < 0 = debug view)
 foliage_wrap = 0     # soft light wrap on foliage (0 = off, the default)
 foliage_depth = 40   # world units of leafy mass that let 1/e of the light through

@@ -623,8 +623,23 @@ static struct layer_mat {
     u32 kind;                       /* what the terrain is made of (scatter.c: SK_*), 0 = not listed */
     float scat_d;                   /* rock or sand: how many stones, relative to the setting */
     u32 chr;                        /* on the characters (wumrt_characters.ini): 1 skin, 2 skin with the eyes, 3 eye */
+    u32 look;                       /* B4 mat_look (wumrt_looks.ini): 1 wood along u, 2 wood along v, 3 metal, 4 stone */
 } mats[MAX_LAYERS];
 static int mats_dirty = 1;
+/* B4 mat_look (smoke stream). While it is on, the GPU copy of a material's 4th value (the
+   character kind, 0 for everything else) carries the look of non-character textures as a
+   negative code: -1 wood along u, -1.25 wood along v, -2 metal, -3 stone. Every test of that
+   value (skin, foliage, contact shadow) treats negatives like 0. */
+static struct { float s, wood, metal, stone; } MLK = { 0, 1, 1, 1 };
+static GLuint mlk_prog;
+static GLint mlk_u = -1;
+
+void rt_set_matlook(float strength, float wood, float metal, float stone)
+{
+    if ((strength != 0) != (MLK.s != 0)) mats_dirty = 1;
+    MLK.s = strength; MLK.wood = wood; MLK.metal = metal; MLK.stone = stone;
+}
+
 static struct { u32 hash; float rough, refl, metal, emis, coat; } overrides[2048];
 static u32 n_overrides;
 static int overrides_loaded;
@@ -710,17 +725,51 @@ static void load_surfaces(void)
     rt_log("rt: %u terrain textures read from wumrt_surfaces.ini", n_surfaces);
 }
 
+/* B4 mat_look: wumrt_looks.ini, one texture per line: HASH wood u|v, HASH metal, HASH stone. */
+static struct { u32 hash, look; } looks[1024];
+static u32 n_looks;
+
+static void load_looks(void)
+{
+    FILE *f = fopen("wumrt_looks.ini", "r");
+    char line[256], kind[16], ax[4];
+    n_looks = 0;
+    if (!f) return;
+    while (fgets(line, sizeof line, f) && n_looks < 1024) {
+        u32 h, k;
+        ax[0] = 0;
+        if (sscanf(line, " %8x %15[a-z] %3[uv]", &h, kind, ax) < 2) continue;
+        k = !strcmp(kind, "wood") ? (ax[0] == 'v' ? 2 : 1) : !strcmp(kind, "metal") ? 3 : !strcmp(kind, "stone") ? 4 : 0;
+        if (!k) continue;
+        looks[n_looks].hash = h;
+        looks[n_looks++].look = k;
+    }
+    fclose(f);
+    rt_log("rt: %u material looks read from wumrt_looks.ini", n_looks);
+}
+
+/* The negative code above for layer l, 0 when it has no look or mat_look is off. */
+static float look_code(u32 l)
+{
+    u32 k = mats[l].look;
+    if (MLK.s == 0 || l >= LY.used) return 0.0f;
+    if (!k) k = mats[l].metal > 0.5f ? 3 : mats[l].kind == 3 ? 4 : 0;   /* METAL 1; terrain rock (scatter.c SK_ROCK) */
+    return k == 1 ? -1.0f : k == 2 ? -1.25f : k == 3 ? -2.0f : k == 4 ? -3.0f : 0.0f;
+}
+
 static void layer_material_reset(u32 layer, u32 hash)
 {
     struct layer_mat *m = &mats[layer];
     u32 i;
     int glasses;
-    if (!overrides_loaded) { load_overrides(); load_surfaces(); load_characters(); }
+    if (!overrides_loaded) { load_overrides(); load_surfaces(); load_characters(); load_looks(); }
     memset(m, 0, sizeof *m);
     m->rough = 1.0f;
     m->hash = hash;
     for (i = 0; i < n_chars; i++)
         if (char_tex[i].hash == hash) { m->chr = char_tex[i].kind; break; }
+    for (i = 0; i < n_looks; i++)
+        if (looks[i].hash == hash) { m->look = looks[i].look; break; }
     /* glasses (a worm's lenses, star frames, eye whites; wumrt_materials.ini lists them as mirror
        glass or glossy plastic, which mirrors the sky over the face): with glasses_fix an accessory
        with a soft varnish; without it, as before (not a character texture) */
@@ -756,6 +805,7 @@ void rt_reload_materials(void)
     load_overrides();
     load_surfaces();
     load_characters();
+    load_looks();
     for (i = 2; i < LY.used; i++) layer_material_reset(i, mats[i].hash);
     rt_reload_textures();
 }
@@ -2845,6 +2895,13 @@ static void props_upload(const double *eye, int tex)
     if (props_u[2] >= 0) gl.Uniform1i(props_u[2], on ? props_n : 0);
 }
 
+/* B4 mat_look: (strength, wood, metal, stone) for the tracer; 0 strength = off. */
+static void matlook_upload(int tex)
+{
+    if (mlk_prog != R.prog) { mlk_prog = R.prog; mlk_u = gl.GetUniformLocation(R.prog, "uMatLook"); }
+    if (mlk_u >= 0) gl.Uniform4f(mlk_u, tex ? MLK.s : 0.0f, MLK.wood, MLK.metal, MLK.stone);
+}
+
 float rt_mesh_extent(const struct rt_draw *d)
 {
     static struct { u32 buf, version, ptr; float size; } cache[64];
@@ -3365,6 +3422,7 @@ static int trace(struct cam *c)
         gl.Uniform4f(R.u_leaf, tex && R.leaf_on ? 1.0f : 0.0f, R.leaf_depth > 0.01f ? R.leaf_depth : 0.01f, 0.0f, 0.0f);
         gl.Uniform1i(R.u_ncaps, tex && R.char_contact != 0 ? caps_n : 0);
         props_upload(eye, tex);                 /* B4 prop_contact (smoke stream) */
+        matlook_upload(tex);                    /* B4 mat_look (smoke stream) */
         if (tex) {
             if (!R.buf_mat) { gl.GenBuffers(1, &R.buf_mat); mats_dirty = 1; }
             if (mats_dirty) {
@@ -3372,7 +3430,7 @@ static int trace(struct cam *c)
                 u32 l;
                 for (l = 0; l < MAX_LAYERS; l++) {
                     float *g = &gpu[l * 8];
-                    g[0] = l < LY.used ? mats[l].rough : 1.0f; g[1] = mats[l].refl; g[2] = mats[l].metal; g[3] = (float)mats[l].chr;
+                    g[0] = l < LY.used ? mats[l].rough : 1.0f; g[1] = mats[l].refl; g[2] = mats[l].metal; g[3] = mats[l].chr ? (float)mats[l].chr : look_code(l);
                     g[4] = mats[l].emis[0]; g[5] = mats[l].emis[1]; g[6] = mats[l].emis[2]; g[7] = mats[l].coat * R.clearcoat;
                 }
                 gl.BindBuffer(GL_SHADER_STORAGE_BUFFER, R.buf_mat);
@@ -3693,6 +3751,10 @@ void rt_frame_end(void)
             rt_stats.trace_gpu_us = (u32)total;
             R.pq_pending = 0;
             if (++R.pq_n == 120) {
+                /* textures: the window's means for the control block ([0] = windows so far) */
+                static const int order[6] = { 0, 5, 1, 2, 3, 4 };   /* trace, gi_res fill, temporal, filter, passes, fx */
+                for (k = 0; k < 6; k++) rt_pass_us[1 + k] = (u32)(R.pq_sum[order[k]] / 120.0);
+                rt_pass_us[0]++;
                 rt_log("rt: GPU per pass, mean of 120 frames: trace %.2f ms, gi_res fill %.2f, temporal %.2f, filter %.2f, "
                        "indirect-light passes %.2f, effects lights %.2f; total %.2f ms (mask %ux%u)", R.pq_sum[0] / 120e3,
                        R.pq_sum[5] / 120e3, R.pq_sum[1] / 120e3, R.pq_sum[2] / 120e3, R.pq_sum[3] / 120e3, R.pq_sum[4] / 120e3,
@@ -3915,6 +3977,8 @@ void rt_set_sun_probes(int n)
 {
     R.sun_probes = n >= 2 ? 2 : n >= 1 ? 1 : 0;
 }
+
+u32 rt_pass_us[7];      /* textures: see rt.h */
 
 void rt_set_gpu_profile(int on)
 {

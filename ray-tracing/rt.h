@@ -140,6 +140,9 @@ void rt_set_gi_reach(float reach);
 void rt_set_sun_probes(int n);
 /* textures: gpu_profile = 1: GPU time of each tracer pass, logged as a mean every 120 frames. 0 = off. */
 void rt_set_gpu_profile(int on);
+/* textures: with gpu_profile on, [0] = 120-frame windows done, [1..6] = mean us per pass in the last one
+   (trace, gi_res fill, temporal, filter, indirect-light passes, effects lights); copied to the control block. */
+extern u32 rt_pass_us[7];
 /* 2: sky and bounce rays at a quarter of the pixels, filled in along surfaces; 1: every pixel */
 void rt_set_gi_res(int res);
 void rt_set_clouds(float strength, float size, float speed);   /* moss: cloud shadows (strength 0 = off) */
@@ -205,6 +208,12 @@ void rt_set_characters(int on, float depth, float contact, float reach);
    band as green light); reach = band width beyond the foot (world units); bleed = colour;
    skirt = height of the darker foot; far = only props this close to the camera. */
 void rt_set_props(float strength, float reach, float bleed, float skirt, float far_dist);
+/* B4 mat_look (smoke stream): wood, metal and stone (wumrt_looks.ini; METAL 1 textures are metal,
+   terrain rock is stone) answer the sun like film materials: wood a soft warm sheen along the
+   grain, metal a tighter highlight and a little sky tint, stone a broad soft highlight on faces
+   that look up. strength 0 = off (< 0: debug, the kinds painted orange / cyan / violet); the
+   other three scale each kind. Needs specular = 1. */
+void rt_set_matlook(float strength, float wood, float metal, float stone);
 /* Foliage (wumrt_characters.ini kind 4): trace light through leaves turned away from the sun. */
 void rt_set_foliage(int on, float depth);
 /* Scattered stones and tufts (scatter.c): on/off, how many and how big, relative. */

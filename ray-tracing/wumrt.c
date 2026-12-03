@@ -95,6 +95,7 @@ static HWND game_hwnd;
 static void settings_poll(void);
 static u32 freecam_command(u32 mode);
 static u32 frame_cap;
+static u32 frame_gpu_us;       /* textures: frame_timer's last 60-frame mean, for the control block */
 static int light_edge_on, ini_light_edge, ini_refl_linear, refl_smooth_on;   /* textures: light_edge (RtLight edge-aware coarse mask) */
 static u32 *frame_cap_kept;         /* the loader keeps it across core reloads */
 
@@ -2046,6 +2047,12 @@ static void on_frame_end(HDC hdc)
     chars_frame_end();
     rt_frame_end();
     ctl->rt = rt_stats;
+    {   /* textures: per-pass GPU times, read-only for rt.py (reserved words: no layout change) */
+        int k;
+        ctl->reserved[0] = 0x50555047u;     /* 'GPUP' */
+        for (k = 0; k < 7; k++) ctl->reserved[1 + k] = rt_pass_us[k];
+        ctl->reserved[8] = frame_gpu_us;
+    }
     memcpy(ctl->stat, stat_cur, sizeof stat_cur);
     memset(stat_cur, 0, sizeof stat_cur);
     ctl->swap_tick = GetTickCount();
@@ -2092,6 +2099,7 @@ static void frame_timer(int end)
                     if (!min_ns || t1 - t0 < min_ns) min_ns = t1 - t0;
                 }
                 if (n == 60) {
+                    frame_gpu_us = (u32)(sum_ns / n / 1000);
                     logmsg("frame timer: GPU %.2f ms per frame, fastest %.2f ms (60 frames; shells %d, %u shell draws, "
                            "%.2f ms of CPU in them)", (double)sum_ns / n / 1e6, (double)min_ns / 1e6, shell_count,
                            shell_draws_frame, cpu_us / n / 1e3);
@@ -2170,6 +2178,7 @@ static void read_settings(void)
     float dc_flowers = 0, dc_mushrooms = 0, dc_shells = 0, dc_vines = 0, dc_minpx = 0;     /* moss decor */
     float sk_wrap = 0, sk_trans = 0, sk_depth = 4.0f, sk_rim = 0, sk_catch = 0, sk_contact = 0, sk_reach = 20.0f;
     float pc_s = 0, pc_reach = 6.0f, pc_bleed = 0.5f, pc_skirt = 4.0f, pc_far = 400.0f;    /* B4 prop_contact */
+    float ml_s = 0, ml_wood = 1, ml_metal = 1, ml_stone = 1;                                /* B4 mat_look */
     float lf_glow = 0, lf_wrap = 0, lf_depth = 40.0f;
     float sy_style = 0, sy_clouds = 0.5f, sy_sun = 1.0f;
     float rl_depth = 0.0f, rl_shadow = 6.0f;
@@ -2282,6 +2291,10 @@ static void read_settings(void)
         else if (!strcmp(name, "prop_contact_bleed")) pc_bleed = v;
         else if (!strcmp(name, "prop_contact_skirt")) pc_skirt = v;
         else if (!strcmp(name, "prop_contact_far")) pc_far = v;
+        else if (!strcmp(name, "mat_look")) ml_s = v;
+        else if (!strcmp(name, "mat_look_wood")) ml_wood = v;
+        else if (!strcmp(name, "mat_look_metal")) ml_metal = v;
+        else if (!strcmp(name, "mat_look_stone")) ml_stone = v;
         else if (!strcmp(name, "sky_style")) sy_style = v;
         else if (!strcmp(name, "sky_clouds")) sy_clouds = v;
         else if (!strcmp(name, "sky_sun")) sy_sun = v;
@@ -2360,6 +2373,7 @@ static void read_settings(void)
     char_wrap = sk_wrap; char_trans = sk_trans; char_rim = sk_rim; char_catch = sk_catch;
     rt_set_characters(sk_wrap > 0 || sk_trans > 0, sk_depth, sk_contact, sk_reach);
     rt_set_props(pc_s, pc_reach, pc_bleed, pc_skirt, pc_far);
+    rt_set_matlook(ml_s, ml_wood, ml_metal, ml_stone);
     leaf_glow = lf_glow; leaf_wrap = lf_wrap;
     sky_style = sy_style < 0 ? 0 : sy_style > 1 ? 1 : sy_style;
     sky_clouds = sy_clouds < 0 ? 0 : sy_clouds > 1 ? 1 : sy_clouds;
