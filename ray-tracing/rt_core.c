@@ -318,6 +318,7 @@ static struct {
     int sun_probes; GLint u_sun_cut;                /* textures: fewer sun probes where history is uniform (rt_set_sun_probes) */
     int gpu_profile;                                /* textures: GPU time per pass (rt_set_gpu_profile) */
     GLuint pq[6]; u32 pq_issued; int pq_pending; double pq_sum[6]; int pq_n;
+    int sun_probe_guard; float gi_reach;            /* textures: rt_set_sun_probe_guard, rt_set_gi_reach */
     int sun_probe_n; GLint u_sun_n;                 /* textures: sun probe rays (rt_set_sun_probe_n) */
     int gi_rate; float gi_far;                      /* cheaper indirect light: see rt_set_gi_rate */
     int gi_res;                                     /* 2: sky and bounce rays at a quarter of the pixels (gires_ready) */
@@ -3336,10 +3337,10 @@ static int trace(struct cam *c)
         float sun_col[3] = { 1.0f, 1.0f, 1.0f }, amb[3] = { 0.45f, 0.45f, 0.45f }, gain, mean_lum, amb_lum, fb[3];
         GLint act = 0, prev_arr = 0, prev_2d = 0;
         if (light_ok) { memcpy(sun_col, R.sun_col, 12); memcpy(amb, R.amb_col, 12); }
-        gl.Uniform4f(R.u_sky, (float)R.sky_rays, gi ? 1e30f : R.sky_dist, gi ? 2.0f : R.bounce > 0 ? 1.0f : 0.0f,
+        gl.Uniform4f(R.u_sky, (float)R.sky_rays, gi ? (R.gi_reach > 0 ? R.gi_reach : 1e30f) : R.sky_dist,   /* textures: gi_reach */ gi ? 2.0f : R.bounce > 0 ? 1.0f : 0.0f,
                      R.accum > 0 ? (float)(R.frame & 63) : 0.0f);
         gl.Uniform4f(R.u_sun_cut, hist ? (float)R.sun_probes : 0.0f, 0.0f, 0.0f, 0.0f);   /* textures: sun_probes */
-        gl.Uniform4f(R.u_sun_n, (float)R.sun_probe_n, 0.0f, 0.0f, 0.0f);   /* textures: sun_probe_n */
+        gl.Uniform4f(R.u_sun_n, (float)R.sun_probe_n, R.sun_probe_guard ? 1.0f : 0.0f, 0.0f, 0.0f);   /* textures: sun_probe_n */
         gl.Uniform4f(R.u_gi_rate, 1.0f, 0.0f, 0.0f, 0.0f);    /* set again below when there is history */
         {   /* moss: cloud shadows drift with the time (wrapped so the floats keep their precision) */
             double secs = qpc_us() * 1e-6, drift = R.cloud[2] * secs;
@@ -3905,6 +3906,16 @@ void rt_set_gpu_profile(int on)
 {
     if (!on) R.pq_pending = 0;
     R.gpu_profile = on != 0;
+}
+
+void rt_set_sun_probe_guard(int on)
+{
+    R.sun_probe_guard = on != 0;
+}
+
+void rt_set_gi_reach(float reach)
+{
+    R.gi_reach = reach > 0 ? reach : 0;
 }
 
 void rt_set_sun_probe_n(int n)

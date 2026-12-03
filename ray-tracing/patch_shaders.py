@@ -437,9 +437,15 @@ float RtShell( float4 rtShell, float4 rtWind, float upY, float2 texUv, float3 po
 	// field into speckle. Below N pixels a cell, all of that fades towards an even tone.
 	if ( calmPx > 0 )
 	{
-		float pxCell = 1 / max( max( uvPerPixel.x * cells.x, uvPerPixel.y * cells.y ), 1e-6f );
+		float pxCell = 1 / max( perPixel, 1e-6f );		// continuous: before the grid is coarsened and rounded
 		calm = saturate( ( calmPx - pxCell ) / ( 0.6f * calmPx ) );
+		// seen at a grazing angle the blades crowd into streaks of tips and gaps: calm there too
+		float graze = abs( dot( n, normalize( pos ) ) );
+		calm = max( calm, saturate( ( 0.3f - graze ) / 0.2f ) );
 	}
+	// calm blades are cut to half their height: fewer tip pixels far away
+	if ( t > 1 - 0.5f * calm )
+		return 0;
 	float2 g0 = texUv * cells;
 	// The layers are flat slices: seen at a grazing angle their steps line up into visible
 	// bands. A fixed noise over the surface (finer than a cell) moves each pixel's slice height
@@ -498,20 +504,20 @@ float RtShell( float4 rtShell, float4 rtWind, float upY, float2 texUv, float3 po
 		// The ground under the blades is in their shade: less where the blades' own sun shadows
 		// already darken it
 		shade = lerp( 1, rtShell.w > 0 ? 0.8f : 0.65f, lod );
-		shade = lerp( shade, 0.92f, calm * 0.8f );
+		shade = lerp( shade, 0.92f, calm );
 		if ( rtWind.w > 0 )		// moss: rock ground is shaded and greened only under the moss
 			shade = lerp( float3( 1, 1, 1 ), shade * float3( 0.8f, 1.0f, 0.65f ), mossMask );
 		if ( rtWind.z > 0 )
-			shade *= RtPatches( wpos, rtWind.z );
+			shade *= RtPatches( wpos, rtWind.z * ( 1 - 0.7f * calm ) );
 		return 1;
 	}
 	uv = footG / cells;
-	shade = lerp( coverShade, 1.0f, calm * 0.8f );
+	shade = lerp( coverShade, 1.0f, calm );
 	if ( rtWind.w > 0 )		// moss: rock-coloured blades turned moss green
 		shade *= float3( 0.62f, 1.12f, 0.42f );
 	// a blade takes the patch colour at its foot, so it is one colour
 	if ( rtWind.z > 0 )
-		shade *= RtPatches( uv * float2( length( pu ), length( pv ) ), rtWind.z );
+		shade *= RtPatches( uv * float2( length( pu ), length( pv ) ), rtWind.z * ( 1 - 0.7f * calm ) );
 	return 1;
 }
 """
@@ -574,7 +580,7 @@ CHAR_HELPER = """
 // holds the eyes (their near-white texels), 3 = an eye; light wrap; rim light; light through
 // thin parts), strengths 0 = off. rtChar2 = (catchlight strength, the world's up direction in
 // eye space). The tracer's sun visibility on skin turned away from the sun is the far side's.
-void RtSkin( float4 rtChar, float4 rtChar2, sampler2D rtMask, sampler2D rtRefl, float4 rtParams, float4 rtParams2,
+void RtSkin( float4 rtChar, float4 rtChar2, float4 rtChar3, sampler2D rtMask, sampler2D rtRefl, float4 rtParams, float4 rtParams2,
 			 float4 wpos, float eyeDist, float3 inNormal, float3 inCamera, float3 inLight, float3 lightDiffuseCol,
 			 float3 lightAmbientCol, float rtSun, float3 texCol, float2 hairUv, inout float3 baseCol, inout float3 additiveCol )
 {
@@ -702,6 +708,14 @@ void RtSkin( float4 rtChar, float4 rtChar2, sampler2D rtMask, sampler2D rtRefl, 
 		baseCol = lerp( baseCol, warmed, saturate( w ) * 0.8f * shade );
 		float wrapped = saturate( ( ndl + w ) / ( 1 + w ) );
 		baseCol += lightDiffuseCol * warm * ( max( wrapped - saturate( ndl ), 0 ) * rtSun );
+		if ( rtChar3.x > 0 )
+		{
+			// skin_terminator (rtChar3.x): where the skin turns away from the sun it goes a
+			// saturated warm red, as in film skin (light scattered under the skin comes out at the
+			// light's edge): one broad soft band, centred a little on the shadow side, no detail
+			float term = 1 - smoothstep( 0.0f, 0.4f, abs( ndl + 0.08f ) );
+			baseCol += lightDiffuseCol * float3( 0.5f, 0.12f, 0.05f ) * ( term * rtSun * rtChar3.x );
+		}
 		baseCol += lightDiffuseCol * warm * ( trans * saturate( -ndl * 3 ) * ( 0.4f + 0.6f * behind ) * rtChar.w );
 		float rim = pow( 1 - saturate( dot( n, v ) ), 3 ) * sky * ( 0.6f + 0.4f * saturate( dot( n, up ) + 0.5f ) );
 		float3 rimCol = lerp( lightAmbientCol * 1.3f, lightDiffuseCol * float3( 1.2f, 0.95f, 0.75f ) * rtSun, behind );
@@ -716,7 +730,7 @@ void RtSkin( float4 rtChar, float4 rtChar2, sampler2D rtMask, sampler2D rtRefl, 
 	}
 }
 """
-CHAR_UNIFORMS = "\t\t\t\t\t\tuniform float4 rtChar,\n\t\t\t\t\t\tuniform float4 rtChar2,\n"
+CHAR_UNIFORMS = "\t\t\t\t\t\tuniform float4 rtChar,\n\t\t\t\t\t\tuniform float4 rtChar2,\n\t\t\t\t\t\tuniform float4 rtChar3,\n"
 p = cg / "FixedFunction.cg"
 s = p.read_text(encoding="latin1")
 rep("\nvoid CalculateLighting(", CHAR_HELPER + "\nvoid CalculateLighting(")
@@ -729,7 +743,7 @@ for name, tex in (("void FFFragmentMainLit(", "float3( 0.5f, 0.5f, 0.5f )"),
     end = "\t\t\t\t\t\tbaseCol, additiveCol );\n"
     at = s.index(end, start) + len(end)
     assert at - start < 3500, name
-    s = (s[:at] + "\tRtSkin( rtChar, rtChar2, rtMask, rtRefl, rtParams, rtParams2, inWPos, length( inPos ), inNormal, inPos,\n"
+    s = (s[:at] + "\tRtSkin( rtChar, rtChar2, rtChar3, rtMask, rtRefl, rtParams, rtParams2, inWPos, length( inPos ), inNormal, inPos,\n"
          "\t\t\tinLightVector, lightDiffuseCol, lightAmbientCol, rtSun, " + tex + ", "
          + ("inTexCoord0" if "Tex" in name else "float2( 0, 0 )") + ", baseCol, additiveCol );\n" + s[at:])
 p.write_text(s, encoding="latin1", newline="")
@@ -895,7 +909,7 @@ rep("\tfloat4 texCol = tex2D( texture0, inTexCoord0.xy );\n    outCol = float4( 
     "\t\tfloat3 rtBl = normalize( -inLightVector );\n"
     "\t\tfloat rtBehind = saturate( dot( -normalize( inPos ), rtBl ) );\n"
     "\t\tfloat rtThin = 0.35f + 0.65f * rtShell.y;\n"
-    "\t\tfloat rtThrough = rtSun * lerp( 0.5f, 1.0f, rtShellSun ) * rtBehind * rtBehind * rtThin;\n"
+    "\t\tfloat rtThrough = rtSun * lerp( 0.5f, 1.0f, rtShellSun ) * rtBehind * rtBehind * rtThin * ( 1 - 0.8f * rtShellCalm );\n"
     "\t\tbaseCol += globalDiffuse * float3( 1.15f, 1.2f, 0.5f ) * ( rtThrough * rtBlade.x );\n"
     "\t\tadditiveCol += globalDiffuse * texCol.rgb * float3( 1.1f, 1.1f, 0.7f ) * ( rtBlade.y * rtSun * rtBehind * saturate( rtShell.y * 3 - 2 ) * ( 1 - rtShellCalm ) );\n"
     "\t}\n"
@@ -1064,9 +1078,11 @@ void RtShore( float4 sx, float4 sy, float4 sz, float4 s1, float4 s2, float3 pos,
 	if ( s2.z < 0.5f )
 		return;
 	float h = sy.w - dot( pos, sy.xyz );                 // height above the sea
+	float2 w = float2( sx.w - dot( pos, sx.xyz ), sz.w - dot( pos, sz.xyz ) );
+	// world units per screen pixel, taken before any per-pixel branch (derivatives need the whole 2x2 quad)
+	float wpp = max( length( ddx( w ) ), length( ddy( w ) ) ) + 0.0001f;
 	if ( h > 14.0f || h < -30.0f )
 		return;
-	float2 w = float2( sx.w - dot( pos, sx.xyz ), sz.w - dot( pos, sz.xyz ) );
 	float t = s1.x;
 	float3 ng = normalize( nIn );
 	float up = dot( ng, sy.xyz );                        // 1 flat ground, 0 wall
@@ -1087,26 +1103,42 @@ void RtShore( float4 sx, float4 sy, float4 sz, float4 s1, float4 s2, float3 pos,
 		tex = lerp( tex, pow( max( tex, 0 ), 1.6f ) * 0.8f, wet * k );
 	// Foam line riding the swash: a thin, broken band just above the moving waterline
 	float foam = 0;
-	// Foam: chunky clumps washed up where the sea meets a BEACH (shallow slope); none on cliffs and steep
-	// banks, where a height band is only a thin stroke on screen and read as an outline round the island
-	float beach = smoothstep( 0.88f, 0.95f, up );         // full below ~18 degrees, gone by ~28
+	// Foam: round chunky clumps lying on the waterline where the sea meets a BEACH (shallow slope). One
+	// clump per 6-unit cell (jittered; about a third of the cells empty), radius 1.6 to 4 units, shrinking
+	// up the beach, on steeper ground, under the water and at the top of lips. A clump whose radius there
+	// is under ~3.5 screen pixels fades out, so no 1-px flecks remain (far-away shores simply get none).
+	float beach = smoothstep( 0.80f, 0.94f, up );          // full below ~20 degrees, gone by ~37
 	if ( s1.z > 0 && beach > 0 )
 	{
-		// measured ALONG the ground, in units from the waterline: the same look on any beach slope, and the
-		// swash moves it only -1..+2 units, so it stays by the game's visible water edge
+		// measured ALONG the ground, in units from the moving waterline (the swash moves it -1..+2 units)
 		float tanS = sqrt( saturate( 1 - up * up ) ) / max( up, 0.2f );
 		float d = h / max( tanS, 0.04f ) - 0.8f * swash;
-		// how far up the beach the clumps reach changes slowly along the shore (2.5 to 8.5 units)
-		float reach = 2.5f + 6.0f * RtShoreNoise( w * 0.05f + 17.0f );
-		// 1 at the waterline, fading up the beach; ends 1.5 units into the water
-		float grad = saturate( 1 - d / reach ) * smoothstep( -1.5f, 0.0f, d );
-		// never more than ~1.5 units above the sea: the top of a steep lip is not "near the water"
-		grad *= saturate( ( 1.5f - h ) / 0.5f );
-		// big soft blobs (~7 units) drifting slowly; a toon cut gives clean clump outlines, about 1/3 gaps;
-		// the slope gate is inside the cut, so on steeper ground clumps shrink and vanish whole (no flecks)
-		float blob = RtShoreNoise( w * 0.14f + float2( t * 0.12f, -t * 0.08f ) );
-		foam = smoothstep( 0.45f, 0.58f, grad * 1.1f * blob * beach );
-		foam *= ( 0.55f + 0.45f * grad ) * saturate( s1.z );   // fades towards the land
+		float reach = 2.5f + 3.5f * RtShoreNoise( w * 0.05f + 17.0f );      // 2.5 to 6 units up the beach
+		float grad = saturate( 1 - d / reach );
+		grad = grad * grad * smoothstep( -1.5f, 0.0f, d ) * saturate( ( 1.5f - h ) / 0.5f );
+		float gate = grad * beach;
+		float2 q = w / 6.0f + float2( t * 0.03f, -t * 0.02f );   // cells of 6 units, drifting slowly
+		float2 ci = floor( q );
+		float best = -10000.0f, bestPx = 0;
+		for ( int j = -1; j <= 1; j++ )        // fixed 3x3: the cells whose clump can reach this pixel
+			for ( int i = -1; i <= 1; i++ )
+			{
+				float2 c = ci + float2( i, j );
+				float h1 = RtShoreHash( c ), h2 = RtShoreHash( c + 31.7f ), h3 = RtShoreHash( c + 7.3f );
+				float rad = ( 1.6f + 2.4f * saturate( ( h3 - 0.35f ) / 0.65f ) ) * gate;   // units
+				float dist = 6.0f * length( q - ( c + 0.2f + 0.6f * float2( h1, h2 ) ) );
+				float radPx = rad / wpp;
+				// pixels inside the clump's edge; empty cells and clumps under 3 px in radius drop out
+				float sd = ( h3 > 0.35f && radPx > 3.0f ) ? ( rad - dist ) / wpp : -10000.0f;
+				if ( sd > best )
+				{
+					best = sd;
+					bestPx = radPx;
+				}
+			}
+		// one-pixel antialiased edge; clumps 3 to 4.5 px in radius fade in instead of popping
+		foam = saturate( best + 0.5f ) * smoothstep( 3.0f, 4.5f, bestPx );
+		foam *= ( 0.55f + 0.45f * grad ) * saturate( s1.z );          // fades towards the land
 		tex = lerp( tex, float3( 0.95f, 0.97f, 1.0f ), foam );
 		// foam is bright even in shade (it scatters the sky and the sun through itself)
 		add += foam * ( amb * 0.8f + sunCol * 0.2f );
@@ -1114,14 +1146,6 @@ void RtShore( float4 sx, float4 sy, float4 sz, float4 s1, float4 s2, float3 pos,
 	float3 hv = normalize( l + v );
 	float fres = 1 - saturate( dot( ng, v ) );
 	fres = 0.04f + 0.96f * fres * fres * fres * fres * fres;
-	// Soft reflection on wet flat ground: the sky (traced sky light) and a broad sun highlight
-	if ( s1.w > 0 )
-	{
-		// not on grass (green-dominant colour): wet grass turned milky
-		float grassy = saturate( ( tex.g - max( tex.r, tex.b ) ) * 8.0f );
-		float g = wet * ( 1 - rock ) * ( 1 - foam ) * ( 1 - grassy ) * saturate( s1.w );
-		add += g * ( fres * amb * 1.6f + sunCol * sun * 0.6f * pow( saturate( dot( ng, hv ) ), 60.0f ) );
-	}
 	// Sheen on wet rock: a tighter highlight that follows the rock's bumps
 	if ( s2.x > 0 )
 	{

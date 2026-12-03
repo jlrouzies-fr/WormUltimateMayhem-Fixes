@@ -129,6 +129,10 @@ void rt_set_gi_rate(int rate, float far_dist);
 /* textures: sun_probe_n = 2 or 3: that many probe rays decide whether a pixel is fully lit or fully
    shadowed before the other sun samples are traced (0 = off: 4, as before). */
 void rt_set_sun_probe_n(int n);
+/* textures: sun_probe_guard = 1: sun_probe_n's shortcut only where last frame's sun was uniform. 0 = off. */
+void rt_set_sun_probe_guard(int on);
+/* textures: gi_reach = R: sky rays in GI mode stop at R world units (farther = open sky). 0 = unlimited. */
+void rt_set_gi_reach(float reach);
 /* textures: sun_probes = 1 or 2: where last frame's sun at the same surface was all lit or all
    shadowed, that many probe rays decide if they agree (else the usual 4, then the full set). 0 = off. */
 void rt_set_sun_probes(int n);

@@ -123,6 +123,7 @@ struct prog {
     void *p_rt_refl; int refl_last;  /* the sea's fragment program: our reflection sampler */
     void *p_rt_normal, *p_rt_params3;    /* normal map sampler and its strength */
     void *p_rt_char, *p_rt_char2;        /* characters: what the draw is, strengths (see before_draw) */
+    void *p_rt_char3;                    /* characters: x = skin_terminator on skin draws */
     void *p_rt_mask, *p_rt_bounce, *p_rt_params, *p_rt_params2;  /* our extra uniforms, if the (edited) shader has them */
     int sun_lit;                     /* main-pass vertex program lit by the sun */
     int caster;                      /* shadow-map pass vertex program: its draws cast shadows */
@@ -269,6 +270,7 @@ static void setup_program(struct prog *p, const struct cg_record *r)
             p->p_rt_params3 = p_cgGetNamedParameter(h, "rtParams3");
             p->p_rt_char = p_cgGetNamedParameter(h, "rtChar");
             p->p_rt_char2 = p_cgGetNamedParameter(h, "rtChar2");
+            p->p_rt_char3 = p_cgGetNamedParameter(h, "rtChar3");
             p->p_rt_relief = p_cgGetNamedParameter(h, "rtRelief");
             p->p_rt_wind = p_cgGetNamedParameter(h, "rtWind");
             p->p_rt_smoke[0] = p_cgGetNamedParameter(h, "rtSmoke");
@@ -301,9 +303,9 @@ static void setup_program(struct prog *p, const struct cg_record *r)
 /* Hide this program's extra uniforms from the engine's parameter walks. */
 static void add_rt_params(const struct prog *p)
 {
-    void *h[31];
+    void *h[32];
     int i;
-    h[8] = p->p_rt_char; h[9] = p->p_rt_char2;
+    h[8] = p->p_rt_char; h[9] = p->p_rt_char2; h[31] = p->p_rt_char3;
     h[0] = p->p_rt_normal; h[1] = p->p_rt_params3; h[2] = p->p_rt_refl; h[3] = p->p_rt_bounce;
     h[4] = p->p_rt_params2; h[5] = p->p_rt_params; h[6] = p->p_rt_mask; h[7] = p->p_rt_shell;
     h[10] = p->p_rt_relief; h[11] = p->p_rt_wind; h[12] = p->p_rt_water; h[13] = p->p_rt_blade;
@@ -311,7 +313,7 @@ static void add_rt_params(const struct prog *p)
     h[18] = p->p_rt_smoke[4]; h[19] = p->p_rt_smoke[5];
     for (i = 0; i < 6; i++) h[20 + i] = p->p_sky[i];
     for (i = 0; i < 5; i++) h[26 + i] = p->p_rt_shore[i];
-    for (i = 0; i < 31; i++)
+    for (i = 0; i < 32; i++)
         if (h[i] && n_rt_param_handles < MAX_RT_PARAMS) rt_param_handles[n_rt_param_handles++] = h[i];
 }
 
@@ -1031,6 +1033,7 @@ static int smooth_on = 1;           /* correct the traced light for smooth-shade
 /* Characters (wumrt_characters.ini): strengths of the light wrap, the rim light, the light
    through thin parts and the catchlights in the eyes; 0 = off. */
 static float char_wrap, char_rim, char_trans, char_catch;
+static float skin_term;                 /* skin_terminator: warm band where the skin turns from the sun */
 static float hair_sheen;                /* hair_sheen: an anisotropic band of sun and sky on hair (wumrt_characters.ini "hair") */
 static float leaf_glow, leaf_wrap;      /* foliage (kind 4): light through leaves, soft wrap */
 static float sky_style, sky_clouds = 0.5f, sky_sun = 1.0f;   /* matte-painting sky (0 = off), cloud amount, sun disc */
@@ -1520,7 +1523,7 @@ static void before_draw(u32 kind, GLenum mode, u32 first, u32 count, GLenum ityp
             /* rtChar = (what this draw is on the worms: 0 nothing, 1 skin, 2 skin holding the eyes,
                3 an eye; light wrap; rim light; light through thin parts), rtChar2 = (catchlight
                strength, the world's up direction in eye space = row 1 of the view matrix). */
-            int kind = (char_wrap > 0 || char_rim > 0 || char_trans > 0 || char_catch > 0 || leaf_glow != 0 || leaf_wrap > 0 || hair_sheen > 0)
+            int kind = (char_wrap > 0 || char_rim > 0 || char_trans > 0 || char_catch > 0 || leaf_glow != 0 || leaf_wrap > 0 || hair_sheen > 0 || skin_term > 0)
                        ? rt_char_kind(fp->tex0) : 0;
             /* foliage: (4, wrap, 0, light through the leaf) */
             if (kind == 4)
@@ -1533,6 +1536,7 @@ static void before_draw(u32 kind, GLenum mode, u32 first, u32 count, GLenum ityp
             if ((kind == 1 || kind == 2) && (vp->have & 1)) note_char(&d, vp->model);
             if (tex_probe_on && (vp->have & 7) == 7 && fp->tex0) { probe_draw(&d, vp->model, vp->view, vp->proj, fp->tex0); probe_log(); }
             if (fp->p_rt_char2) real_cgGLSetParameter4f(fp->p_rt_char2, char_catch, vp->view[4], vp->view[5], vp->view[6]);
+            if (fp->p_rt_char3) real_cgGLSetParameter4f(fp->p_rt_char3, kind == 1 || kind == 2 ? skin_term : 0.0f, 0.0f, 0.0f, 0.0f);
         }
         if ((vp->have & 1) && post_wants_worms()) {          /* depth of field: focus on the worm */
             int wk = rt_char_kind(fp->tex0);
@@ -2133,6 +2137,7 @@ static int sandbox_mode;            /* from the loader */
 static FILETIME settings_time;
 static int settings_started, rt_wanted;
 
+static int ini_sun_probe_guard; static float ini_gi_reach;   /* textures: applied and reset at each read */
 static int ini_sun_probe_n;          /* textures: sun_probe_n, applied and reset at each read */
 static void read_settings(void)
 {
@@ -2145,6 +2150,7 @@ static void read_settings(void)
     char word[16];
     float cl_strength = 0, cl_scale = 160.0f, cl_speed = 6.0f;      /* moss: cloud shadows */
     int hold = 0;                                                   /* hold_drift */
+    float sterm = 0;                                                /* skin_terminator */
     int gfix = 0;                                                   /* glasses_fix */
     int probe = 0; float probe_x = 0.5f, probe_y = 0.5f;            /* tex_probe */
     float hsheen = 0;                                               /* hair_sheen */
@@ -2178,6 +2184,7 @@ static void read_settings(void)
         if (sscanf(line, " primary = %15[a-z]", word) == 1) { primary = !strcmp(word, "depth"); continue; }
         if (sscanf(line, " %31[A-Za-z_] = %f", name, &v) != 2) continue;
         if (!strcmp(name, "hold_drift")) hold = v != 0;     /* (post.c reads it too) */
+        if (!strcmp(name, "skin_terminator")) { sterm = v < 0 ? 0 : v > 3 ? 3 : v; continue; }
         if (!strcmp(name, "glasses_fix")) { gfix = v != 0; continue; }
         if (!strcmp(name, "tex_probe")) { probe = v != 0; continue; }
         if (!strcmp(name, "tex_probe_x")) { probe_x = v; continue; }
@@ -2206,6 +2213,8 @@ static void read_settings(void)
         else if (!strcmp(name, "gi_tint")) gi_tint = v;
         else if (!strcmp(name, "gi_rate")) gi_rate = (int)v;
         else if (!strcmp(name, "sun_probe_n")) ini_sun_probe_n = (int)v;
+        else if (!strcmp(name, "sun_probe_guard")) ini_sun_probe_guard = (int)v;
+        else if (!strcmp(name, "gi_reach")) ini_gi_reach = v;
         else if (!strcmp(name, "sun_probes")) sun_probes = (int)v;
         else if (!strcmp(name, "gpu_profile")) gpu_profile = (int)v;
         else if (!strcmp(name, "gi_res")) gi_res = (int)v;
@@ -2240,7 +2249,7 @@ static void read_settings(void)
         else if (!strcmp(name, "water_style")) wstyle = v;
         else if (!strcmp(name, "shore_wet")) sh5[0] = v;
         else if (!strcmp(name, "shore_foam")) sh5[1] = v;
-        else if (!strcmp(name, "shore_gloss")) sh5[2] = v;
+        /* shore_gloss: dropped 2026-12-03 (no visible gain in three runs); the key is ignored */
         else if (!strcmp(name, "shore_sheen")) sh5[3] = v;
         else if (!strcmp(name, "caustics")) sh5[4] = v;
         else if (!strcmp(name, "scatter")) scatter = v != 0;
@@ -2290,6 +2299,8 @@ static void read_settings(void)
     rt_set_gi(gi, gi_sky, gi_bounce, gi_tint);
     rt_set_gi_rate(gi_rate, gi_far);
     rt_set_sun_probe_n(ini_sun_probe_n);
+    rt_set_sun_probe_guard(ini_sun_probe_guard); ini_sun_probe_guard = 0;
+    rt_set_gi_reach(ini_gi_reach); ini_gi_reach = 0;
     ini_sun_probe_n = 0;
     rt_set_sun_probes(sun_probes);
     rt_set_gpu_profile(gpu_profile);
@@ -2298,6 +2309,7 @@ static void read_settings(void)
     rt_set_clouds(cl_strength, cl_scale, cl_speed);
     rt_set_hold(hold);
     hold_drift = hold;
+    skin_term = sterm;
     rt_set_glasses_fix(gfix);
     tex_probe_on = probe; tex_probe_x = probe_x; tex_probe_y = probe_y;
     hair_sheen = hsheen;

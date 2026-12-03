@@ -146,9 +146,14 @@ void main()
     vec4 src = imageLoad(uScene, px);
     vec3 c = toLinear(src.rgb);
     // charcoal in the middle, a scorched brown ring at the edge
-    // warm, not dirt: the core toasted to a mid brown (never near black), the ring a lighter tan-orange
-    c *= mix(vec3(1.0), vec3(0.85, 0.6, 0.38), clamp(rim, 0.0, 1.0) * 0.7);
-    c *= mix(vec3(1.0), vec3(0.34, 0.22, 0.13), clamp(dark, 0.0, 1.0));
+    // Read by COLOUR, not by darkness (a darkening alone is lost in a night scene, and black reads
+    // as dirt): the surface keeps its own lighting (luminance) but turns a burnt warm brown in the
+    // middle and a dried-straw tan in the ring, so green grass visibly turns brown, day or night.
+    float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    vec3 straw = lum * vec3(1.5, 1.0, 0.42);
+    vec3 burnt = lum * vec3(1.1, 0.55, 0.25) * 0.55;
+    c = mix(c, straw, clamp(rim, 0.0, 1.0) * 0.8);
+    c = mix(c, burnt, clamp(dark * 1.15, 0.0, 1.0));
     c += em;
     imageStore(uScene, px, vec4(toGamma(c), src.a));
 }
