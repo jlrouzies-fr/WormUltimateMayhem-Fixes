@@ -640,8 +640,9 @@ static void sc_flower(const float *foot, const float *up, const float *uv, u32 *
     }
 }
 
+/* moss: caps red, orange, caramel tan (was cream: read pale, almost luminous, at night), light tan, pink */
 static const float sc_cap[5][3] = {
-    { 0.88f, 0.16f, 0.1f }, { 0.96f, 0.52f, 0.12f }, { 0.95f, 0.85f, 0.6f }, { 0.9f, 0.74f, 0.48f }, { 0.92f, 0.45f, 0.62f } };
+    { 0.88f, 0.16f, 0.1f }, { 0.96f, 0.52f, 0.12f }, { 0.8f, 0.55f, 0.3f }, { 0.9f, 0.74f, 0.48f }, { 0.92f, 0.45f, 0.62f } };
 
 /* A mushroom: a pale six-sided stem and a domed cap (top colour, paler gills under it). */
 static void sc_mushroom(const float *foot, const float *up, const float *uv, u32 *rs)

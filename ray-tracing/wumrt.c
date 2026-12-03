@@ -1548,8 +1548,15 @@ static float grass_wind;                 /* wind sway of shells and border tufts
 static float blade_glow, blade_tip;      /* backlit blades (characters stream): glow, tip highlight */
 static float grass_patches;              /* painted colour patches over the grass (0 = none) */
 static float moss_rock_on;               /* moss: moss on rock tops, strength (0 = off) */
+static float shell_calm;                 /* moss: blades under about this many pixels are calmed (0 = off) */
 static float shell_foot;                 /* moss: 1 = a blade pixel reads the traced light at its own foot */
-static int shell_skip_alpha;             /* moss: 1 = no shell layers on alpha-tested or blended terrain draws (foliage cards) */
+static int shell_skip_alpha;             /* moss: 1 = no shell layers on alpha-tested or blended terrain draws (foliage cards),
+                                            2 = only where the texture is see-through (opaque grounds keep them) */
+static int skip_alpha_draw(u32 tex)      /* moss: shell_skip_alpha says no shells or decor on this draw */
+{
+    if (!shell_skip_alpha || !(gs.alpha_test || gs.blend)) return 0;
+    return shell_skip_alpha != 2 || rt_tex_see_through(tex);
+}
 static int mesh_shells;                  /* moss: 1 = shells on object meshes whose texture is tagged grass */
 #define MESH_SHELL_CAP 1200              /* moss: at most this many mesh layer draws a frame */
 static u32 mesh_shell_draws, mesh_shell_skipped;   /* this frame */
@@ -1602,7 +1609,7 @@ static void draw_shells(u32 kind, GLenum mode, u32 first, u32 start, u32 end, u3
             unit = sc > 1e-4f ? 1 / sc : 1;
         }
     } else if (post_wants_terrain()) post_note_terrain(rt_terrain_hash(fp->tex0));   /* grade.c: which level */
-    if (n <= 0 || (!vp->landscape && !mesh) || (shell_skip_alpha && (gs.alpha_test || gs.blend)) ||
+    if (n <= 0 || (!vp->landscape && !mesh) || skip_alpha_draw(fp->tex0) ||
         !(smode = mesh ? rt_mesh_shell(fp->tex0, sh) : rt_shell(fp->tex0, sh))) {
         if (fp->shell_on) {
             real_cgGLSetParameter4f(fp->p_rt_shell, 0, 0, 0, 0);
@@ -1621,7 +1628,7 @@ static void draw_shells(u32 kind, GLenum mode, u32 first, u32 start, u32 end, u3
         if (smode == 2) real_cgGLSetParameter4f(fp->p_rt_wind, wind_time(), 0, 0, moss_rock_on);   /* moss: no sway, no patches */
         else real_cgGLSetParameter4f(fp->p_rt_wind, wind_time(), grass_wind, grass_patches, 0);
     }
-    if (fp->p_rt_blade) real_cgGLSetParameter4f(fp->p_rt_blade, smode == 2 ? 0 : blade_glow, blade_tip, shell_foot, 0);
+    if (fp->p_rt_blade) real_cgGLSetParameter4f(fp->p_rt_blade, smode == 2 ? 0 : blade_glow, blade_tip, shell_foot, shell_calm);
     for (i = n; i >= 1; i--) {
         float t = (float)i / (float)n;
         real_cgGLSetParameter4f(vp->p_rt_shell, t * shell_height * sh[0] * unit, 0, 0, 0);
@@ -1657,7 +1664,7 @@ static void draw_scatter(void)
     if (!scat_ok) return;
     scat_ok = 0;
     if ((!scatter_on && !decor_on) || !vp || !fp || !vp->landscape || !vp->p_rt_shell || !fp->p_rt_shell) return;
-    if (shell_skip_alpha && (gs.alpha_test || gs.blend)) return;   /* moss: no stones or decor on the game's foliage cards */
+    if (skip_alpha_draw(fp->tex0)) return;   /* moss: no stones or decor on the game's foliage cards */
     if (fp->shell_on) { real_cgGLSetParameter4f(fp->p_rt_shell, 0, 0, 0, 0); update(fp->h); shell = 1; }
     /* the vertex program sways the tufts' tips (see patch_shaders.py) and keeps their alpha at 1 */
     real_cgGLSetParameter4f(vp->p_rt_shell, 0, wind_time(), grass_wind, 1);
@@ -2070,7 +2077,7 @@ static void read_settings(void)
     float wstyle = 0, sh5[5] = { 0, 0, 0, 0, 0 };
     float sh_height = 3.5f, sh_density = 0.3f, sh_width = 0.45f;
     int sh_shadow = 0;
-    float gr_wind = 0, gr_patches = 0, mr = 0, sh_foot = 0, sh_skip = 0, me_sh = 0;
+    float gr_wind = 0, gr_patches = 0, mr = 0, sh_foot = 0, sh_calm = 0, sh_skip = 0, me_sh = 0;
     int scatter = 0;
     float sc_density = 1.0f, sc_size = 1.0f;
     float dc_flowers = 0, dc_mushrooms = 0, dc_shells = 0, dc_vines = 0;     /* moss decor */
@@ -2138,6 +2145,7 @@ static void read_settings(void)
         else if (!strcmp(name, "grass_patches")) gr_patches = v;
         else if (!strcmp(name, "moss_rock")) mr = v;
         else if (!strcmp(name, "shell_foot")) sh_foot = v;
+        else if (!strcmp(name, "shell_calm")) sh_calm = v;
         else if (!strcmp(name, "shell_skip_alpha")) sh_skip = v;
         else if (!strcmp(name, "mesh_shells")) me_sh = v;
         else if (!strcmp(name, "frame_timer")) ftimer = v != 0;
@@ -2209,7 +2217,8 @@ static void read_settings(void)
     grass_patches = gr_patches;
     moss_rock_on = mr;
     shell_foot = sh_foot;
-    shell_skip_alpha = sh_skip != 0;
+    shell_calm = sh_calm < 0 ? 0 : sh_calm;
+    shell_skip_alpha = (int)sh_skip;
     mesh_shells = me_sh != 0;
     rt_set_moss_rock(mr);
     frame_timer_on = ftimer;

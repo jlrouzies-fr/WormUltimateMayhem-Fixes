@@ -393,12 +393,13 @@ float RtShellCover( float2 g0, float t, float radius, float lod, float3 wind, fl
 	return best;
 }
 
-float RtShell( float4 rtShell, float4 rtWind, float upY, float2 texUv, float3 pos, float3 n, float3 l, out float2 uv, out float3 shade, out float sun )
+float RtShell( float4 rtShell, float4 rtWind, float upY, float2 texUv, float3 pos, float3 n, float3 l, out float2 uv, out float3 shade, out float sun, float calmPx, out float calm )
 {
 	uv = texUv;
 	shade = 1;
 	sun = 1;
 	float coverShade = 1;
+	calm = 0;
 	if ( rtShell.z <= 0 )
 		return 1;
 	float t = rtShell.y;
@@ -431,6 +432,17 @@ float RtShell( float4 rtShell, float4 rtWind, float upY, float2 texUv, float3 po
 	float perPixel = max( uvPerPixel.x * cells.x, uvPerPixel.y * cells.y );		// cells per pixel
 	cells /= exp2( max( ceil( log2( max( perPixel, 1e-6f ) / 0.35f ) * 2 ), 0 ) * 0.5f );
 	cells = exp2( floor( log2( cells ) * 2 + 0.5f ) * 0.5f );
+	// moss shell_calm (rtBlade.w = N pixels): far away a blade is only a few pixels, and the
+	// spread of its brightness (dark root, bright tip, random per blade) and colour turns the
+	// field into speckle. Below N pixels a cell, all of that fades towards an even tone.
+	if ( calmPx > 0 )
+	{
+		float pxCell = 1 / max( max( uvPerPixel.x * cells.x, uvPerPixel.y * cells.y ), 1e-6f );
+		calm = saturate( ( calmPx - pxCell ) / ( 0.6f * calmPx ) );
+		// seen at a grazing angle the blades crowd into streaks of tips and gaps: calm there too
+		float graze = abs( dot( n, normalize( pos ) ) );
+		calm = max( calm, saturate( ( 0.3f - graze ) / 0.2f ) );
+	}
 	float2 g0 = texUv * cells;
 	// The layers are flat slices: seen at a grazing angle their steps line up into visible
 	// bands. A fixed noise over the surface (finer than a cell) moves each pixel's slice height
@@ -483,11 +495,13 @@ float RtShell( float4 rtShell, float4 rtWind, float upY, float2 texUv, float3 po
 				sun = 0.3f;
 		}
 	}
+	sun = lerp( sun, 0.8f, calm );
 	if ( t == 0 )
 	{
 		// The ground under the blades is in their shade: less where the blades' own sun shadows
 		// already darken it
 		shade = lerp( 1, rtShell.w > 0 ? 0.8f : 0.65f, lod );
+		shade = lerp( shade, 0.92f, calm * 0.8f );
 		if ( rtWind.w > 0 )		// moss: rock ground is shaded and greened only under the moss
 			shade = lerp( float3( 1, 1, 1 ), shade * float3( 0.8f, 1.0f, 0.65f ), mossMask );
 		if ( rtWind.z > 0 )
@@ -495,7 +509,7 @@ float RtShell( float4 rtShell, float4 rtWind, float upY, float2 texUv, float3 po
 		return 1;
 	}
 	uv = footG / cells;
-	shade = coverShade;
+	shade = lerp( coverShade, 1.0f, calm * 0.8f );
 	if ( rtWind.w > 0 )		// moss: rock-coloured blades turned moss green
 		shade *= float3( 0.62f, 1.12f, 0.42f );
 	// a blade takes the patch colour at its foot, so it is one colour
@@ -839,11 +853,11 @@ rep("\tfloat3 n = normalize( inNormal );\n",
     "\tfloat3 n = RtBump( rtNormal, rtUv, inNormal, inPos, rtParams3.x );\n"
     "\trtAmbient *= RtHemi( n, inNormal, rtParams3 );\n")
 rep("\t// Test for being in shadow before doing the lighting calculations\n",
-    "\tfloat2 rtShellUv;\n\tfloat3 rtShellShade;\n\tfloat rtShellSun;\n"
-    "\tif ( RtShell( rtShell, rtWind, inTexCoord0.z, inTexCoord0.xy, inPos, normalize( inNormal ), normalize( -inLightVector ), rtShellUv, rtShellShade, rtShellSun ) < 0.5f )\n\t\tdiscard;\n\n"
+    "\tfloat2 rtShellUv;\n\tfloat3 rtShellShade;\n\tfloat rtShellSun;\n\tfloat rtShellCalm;\n"
+    "\tif ( RtShell( rtShell, rtWind, inTexCoord0.z, inTexCoord0.xy, inPos, normalize( inNormal ), normalize( -inLightVector ), rtShellUv, rtShellShade, rtShellSun, rtBlade.w, rtShellCalm ) < 0.5f )\n\t\tdiscard;\n\n"
     "\t// Test for being in shadow before doing the lighting calculations\n")
 rep("\tfloat4 texCol = tex2D( texture0, inTexCoord0.xy );\n    outCol = float4( saturate( baseCol * texCol.rgb + additiveCol ), texCol.a ) * inVertexColour;",
-    "\tfloat4 texCol = tex2D( texture0, rtShellUv + rtUv - inTexCoord0.xy, ddx( inTexCoord0.xy ), ddy( inTexCoord0.xy ) );\n"
+    "\tfloat4 texCol = tex2D( texture0, rtShellUv + rtUv - inTexCoord0.xy, ddx( inTexCoord0.xy ) * ( 1 + 6 * rtShellCalm ), ddy( inTexCoord0.xy ) * ( 1 + 6 * rtShellCalm ) );\n"
     "\tif ( inTexCoord0.w > 0.5f )\t\t// wumrt moss decor: flowers, mushrooms, shells, vines in their vertex colours\n"
     "\t\ttexCol = float4( 1, 1, 1, 1 );\n"
     "\ttexCol.rgb *= rtShellShade;\n"
@@ -855,9 +869,9 @@ rep("\tfloat4 texCol = tex2D( texture0, inTexCoord0.xy );\n    outCol = float4( 
     "\t\tfloat3 rtBl = normalize( -inLightVector );\n"
     "\t\tfloat rtBehind = saturate( dot( -normalize( inPos ), rtBl ) );\n"
     "\t\tfloat rtThin = 0.35f + 0.65f * rtShell.y;\n"
-    "\t\tfloat rtThrough = rtSun * lerp( 0.5f, 1.0f, rtShellSun ) * rtBehind * rtBehind * rtThin;\n"
+    "\t\tfloat rtThrough = rtSun * lerp( 0.5f, 1.0f, rtShellSun ) * rtBehind * rtBehind * rtThin * ( 1 - 0.8f * rtShellCalm );\n"
     "\t\tbaseCol += globalDiffuse * float3( 1.15f, 1.2f, 0.5f ) * ( rtThrough * rtBlade.x );\n"
-    "\t\tadditiveCol += globalDiffuse * texCol.rgb * float3( 1.1f, 1.1f, 0.7f ) * ( rtBlade.y * rtSun * rtBehind * saturate( rtShell.y * 3 - 2 ) );\n"
+    "\t\tadditiveCol += globalDiffuse * texCol.rgb * float3( 1.1f, 1.1f, 0.7f ) * ( rtBlade.y * rtSun * rtBehind * saturate( rtShell.y * 3 - 2 ) * ( 1 - rtShellCalm ) );\n"
     "\t}\n"
     # ---- end characters stream block ----
     "    outCol = float4( saturate( baseCol * texCol.rgb + additiveCol ), texCol.a ) * inVertexColour;")
@@ -1273,8 +1287,8 @@ for name in ("void FFVertexMainTexLitDirectional(", "void FFVertexMainTexLitDire
     fn_rep(name, "uniform float4x4 texTransform )", "uniform float4x4 texTransform,\n\t\t\t\t\t\t\t\t\tuniform float4 rtShell )")
     fn_rep(name, "( inPos, inNormal,", "( inPos + inNormal * ( rtShell.x * rsqrt( max( dot( inNormal, inNormal ), 1e-12f ) ) ), inNormal,")
 MESH_FOOT = (
-    "\tfloat2 rtShellUv;\n\tfloat3 rtShellShade;\n\tfloat rtShellSun;\n"
-    "\tif ( RtShell( rtShell, rtWind, 0, inTexCoord0, inPos, normalize( inNormal ), normalize( -inLightVector ), rtShellUv, rtShellShade, rtShellSun ) < 0.5f )\n\t\tdiscard;\n"
+    "\tfloat2 rtShellUv;\n\tfloat3 rtShellShade;\n\tfloat rtShellSun;\n\tfloat rtShellCalm;\n"
+    "\tif ( RtShell( rtShell, rtWind, 0, inTexCoord0, inPos, normalize( inNormal ), normalize( -inLightVector ), rtShellUv, rtShellShade, rtShellSun, rtBlade.w, rtShellCalm ) < 0.5f )\n\t\tdiscard;\n"
     "\tfloat2 rtShellW = inWPos.xy;\n"
     "\tfloat rtShellEye = length( inPos );\n"
     "\tif ( rtShell.y > 0 && rtParams.x > 0.5f )\n\t{\n"
@@ -1296,10 +1310,10 @@ for name in ("void FFFragmentMainTexLit(", "void FFFragmentMainTexLitCol("):
            "float4( rtShellW, inWPos.zw ), rtShellEye, lightAmbientCol, lightDiffuseCol, rtAmbient, rtSpec );")
     fn_rep(name, "\trtSun *= rtReliefShadow;\n", "\trtSun *= rtReliefShadow * rtShellSun;\n")
 fn_rep("void FFFragmentMainTexLit(", "\tfloat4 texCol = tex2D( texture0, rtUv, ddx( inTexCoord0 ), ddy( inTexCoord0 ) );\n",
-       "\tfloat4 texCol = tex2D( texture0, rtShellUv + rtUv - inTexCoord0, ddx( inTexCoord0 ), ddy( inTexCoord0 ) );\n"
+       "\tfloat4 texCol = tex2D( texture0, rtShellUv + rtUv - inTexCoord0, ddx( inTexCoord0 ) * ( 1 + 6 * rtShellCalm ), ddy( inTexCoord0 ) * ( 1 + 6 * rtShellCalm ) );\n"
        "\ttexCol.rgb *= rtShellShade;\n")
 fn_rep("void FFFragmentMainTexLitCol(", "tex2D( texture0, rtUv, ddx( inTexCoord0 ), ddy( inTexCoord0 ) ).rgb + additiveCol",
-       "tex2D( texture0, rtShellUv + rtUv - inTexCoord0, ddx( inTexCoord0 ), ddy( inTexCoord0 ) ).rgb * rtShellShade + additiveCol")
+       "tex2D( texture0, rtShellUv + rtUv - inTexCoord0, ddx( inTexCoord0 ) * ( 1 + 6 * rtShellCalm ), ddy( inTexCoord0 ) * ( 1 + 6 * rtShellCalm ) ).rgb * rtShellShade + additiveCol")
 p.write_text(s, encoding="latin1", newline="")
 # ---- end moss: grass shells on object meshes ----
 

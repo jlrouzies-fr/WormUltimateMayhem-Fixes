@@ -609,6 +609,8 @@ static struct layer_mat {
     float coat;                     /* clear coat (wumrt_materials.ini 6th column, 0..1): toy plastic, car paint */
     float shell_h, shell_d;         /* grass or moss: relative height and blade density (0 = no shells) */
     int terrain_logged;
+    float cutout;                   /* moss: share of see-through texels (alpha < 0.5), from the 128-px copy */
+    int alpha_logged;               /* moss: shell_skip_alpha = 2 logged its decision */
     int mesh_logged;                /* moss: its hash went to the log as an object mesh texture */
     u32 kind;                       /* what the terrain is made of (scatter.c: SK_*), 0 = not listed */
     float scat_d;                   /* rock or sand: how many stones, relative to the setting */
@@ -1052,6 +1054,25 @@ int rt_mesh_shell(u32 tex, float *out)
     return 1;
 }
 
+/* moss: shell_skip_alpha = 2. Called for a draw made with alpha test or blending on: 1 if its
+   texture has see-through parts (more than 1% of texels with alpha < 0.5: a foliage card) or is
+   unknown, 0 if it is opaque (a ground drawn with alpha state on). Logged once per texture. */
+int rt_tex_see_through(u32 tex)
+{
+    struct layer_mat *m;
+    int skip;
+    if (!tex || tex >= 65536) return 1;
+    if (!layer_of_tex[tex] && (!gl_init() || !layer_for_texture(tex))) return 1;
+    m = &mats[layer_of_tex[tex]];
+    skip = m->cutout > 0.01f;
+    if (!m->alpha_logged) {
+        m->alpha_logged = 1;
+        rt_log("rt: alpha-state draw, texture %08x: %.1f%% see-through -> shells %s", m->hash, m->cutout * 100,
+               skip ? "skipped" : "kept");
+    }
+    return skip;
+}
+
 /* grade (post.c / grade.c): a terrain texture's hash, to recognise the level. */
 u32 rt_terrain_hash(u32 tex)
 {
@@ -1122,6 +1143,11 @@ static u32 layer_for_texture(u32 tex)
                 else { TM->hash[tex] = hash; TM->known[tex] = 1; }
             }
             layer_material_reset(layer, hash);
+            {   /* moss: how see-through the texture is (shell_skip_alpha = 2) */
+                u32 i, holes = 0;
+                for (i = 0; i < LAYER_SIZE * LAYER_SIZE; i++) holes += dst[i * 4 + 3] < 128;
+                mats[layer].cutout = (float)holes / (float)(LAYER_SIZE * LAYER_SIZE);
+            }
         }
         load_replacements(tex, mats[layer].hash);
         glGetIntegerv(GL_TEXTURE_BINDING_2D_ARRAY, &prev_arr);

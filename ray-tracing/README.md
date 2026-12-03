@@ -198,7 +198,8 @@ grass_wind = 0        # wind sway of the shells and the border tufts (0 = still,
 grass_patches = 0     # painted colour patches over the grass (0 = one flat green, 1 = full)
 moss_rock = 0         # short moss cushions on up-facing rock (0 = off)
 shell_foot = 0        # 1 = a blade takes the traced light at its own foot (stops shadows flickering on the grass)
-shell_skip_alpha = 0  # 1 = no shell layers on alpha-tested or blended terrain draws (stops a square of blades on foliage cards; main's ini sets 1)
+shell_skip_alpha = 0  # 1 = no shell layers on alpha-tested or blended terrain draws (stops a square of blades on foliage cards; main's ini sets 1); 2 = only where the texture is see-through, so an opaque ground drawn with alpha on keeps its grass (This Game Does Dragon)
+shell_calm = 0        # N: far blades (under about N pixels a cell) fade to an even tone, no specks or tip glints (0 = off, try 10)
 mesh_shells = 0       # 1 = grass shells also on object meshes whose texture is tagged grass (flat ground made of a mesh, e.g. This Game Does Dragon)
 flowers = 0           # sparse chunky flower clusters on grass (density, 0 = off)
 mushrooms = 0         # sparse mushroom clusters on grass
