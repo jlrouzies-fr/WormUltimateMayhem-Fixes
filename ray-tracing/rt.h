@@ -126,6 +126,11 @@ void rt_set_gi(int on, float sky_gain, float bounce_gain, float tint);
    every 2nd frame, every 4th (the rest keep their accumulated value); far_dist > 0 halves the
    sky rays of pixels farther than that (world units). */
 void rt_set_gi_rate(int rate, float far_dist);
+/* textures: sun_probes = 1 or 2: where last frame's sun at the same surface was all lit or all
+   shadowed, that many probe rays decide if they agree (else the usual 4, then the full set). 0 = off. */
+void rt_set_sun_probes(int n);
+/* textures: gpu_profile = 1: GPU time of each tracer pass, logged as a mean every 120 frames. 0 = off. */
+void rt_set_gpu_profile(int on);
 /* 2: sky and bounce rays at a quarter of the pixels, filled in along surfaces; 1: every pixel */
 void rt_set_gi_res(int res);
 void rt_set_clouds(float strength, float size, float speed);   /* moss: cloud shadows (strength 0 = off) */
@@ -165,7 +170,8 @@ int rt_dump_textures(const char *prefix);
    the same hash). Returns 1 and fills out[0] = height and out[1] = blade density, both
    relative to the settings, if it does. */
 int rt_shell(u32 tex, float *out);   /* 0 = no shells, 1 = grass/moss, 2 = moss on rock tops */
-void rt_set_moss_rock(float strength);   /* moss: moss on rock tops (0 = off) */
+void rt_set_moss_rock(float strength);
+void rt_set_decor(float flowers, float mushrooms, float seashells, float vines);   /* moss decor (0 = off) */   /* moss: moss on rock tops (0 = off) */
 /* Characters (wumrt_characters.ini, same hash): what a texture is on the worms. 0 = nothing,
    1 = skin, 2 = skin whose texture also holds the eyes, 3 = an eye. */
 int rt_char_kind(u32 tex);
