@@ -1248,6 +1248,61 @@ rep("\t\toutCol.rgb *= light * rtSmoke.y;\n\t}\n}",
     "}")
 p.write_text(s, encoding="latin1", newline="")
 
+# ---- moss: grass shells on object meshes (mesh_shells in wumrt.ini; wumrt.c draws the layers) ----
+# Some levels' flat ground is an object mesh drawn with FixedFunction.cg, not terrain. With
+# mesh_shells = 1 wumrt repeats a sun-lit, textured, unskinned mesh draw whose texture
+# wumrt_surfaces.ini tags as grass, like the terrain's grass: the vertex program pushes the
+# mesh out along its normals by rtShell.x (in world units: the normal is normalised and wumrt
+# divides by the model's scale), the fragment program keeps only the blade pixels (RtShell)
+# and a blade takes the traced light at its foot. rtShell stays 0 on every other draw, and then
+# RtShell keeps every pixel and changes nothing.
+p = cg / "FixedFunction.cg"
+s = p.read_text(encoding="latin1")
+rep(HELPER, HELPER + SHELL_HELPER)
+
+
+def fn_rep(name, old, new):
+    global s
+    start = s.index(name)
+    at = s.index(old, start)
+    assert at - start < 5000, (name, old[:60])
+    s = s[:at] + new + s[at + len(old):]
+
+
+for name in ("void FFVertexMainTexLitDirectional(", "void FFVertexMainTexLitDirectionalCol("):
+    fn_rep(name, "uniform float4x4 texTransform )", "uniform float4x4 texTransform,\n\t\t\t\t\t\t\t\t\tuniform float4 rtShell )")
+    fn_rep(name, "( inPos, inNormal,", "( inPos + inNormal * ( rtShell.x * rsqrt( max( dot( inNormal, inNormal ), 1e-12f ) ) ), inNormal,")
+MESH_FOOT = (
+    "\tfloat2 rtShellUv;\n\tfloat3 rtShellShade;\n\tfloat rtShellSun;\n"
+    "\tif ( RtShell( rtShell, rtWind, 0, inTexCoord0, inPos, normalize( inNormal ), normalize( -inLightVector ), rtShellUv, rtShellShade, rtShellSun ) < 0.5f )\n\t\tdiscard;\n"
+    "\tfloat2 rtShellW = inWPos.xy;\n"
+    "\tfloat rtShellEye = length( inPos );\n"
+    "\tif ( rtShell.y > 0 && rtParams.x > 0.5f )\n\t{\n"
+    "\t\tfloat3 rtFoot = inPos + normalize( inNormal ) * ( abs( rtShell.w ) * rtShell.y );\n"
+    "\t\tfloat2 rtQ = inPos.xy / inPos.z;\n"
+    "\t\tfloat2 rtDq = float2( ddx( rtQ.x ), ddy( rtQ.y ) );\n"
+    "\t\tfloat2 rtK = float2( ddx( inWPos.x ), ddy( inWPos.y ) ) / ( sign( rtDq ) * max( abs( rtDq ), 1e-7f ) );\n"
+    "\t\tfloat2 rtFw = inWPos.xy + ( rtFoot.xy / rtFoot.z - rtQ ) * rtK;\n"
+    "\t\tif ( rtBlade.z > 0.5f && RtMaskHolds( rtMask, rtParams, rtParams2, rtFw, length( rtFoot ) ) > 0.5f )\n\t\t{\n"
+    "\t\t\trtShellW = rtFw;\n\t\t\trtShellEye = length( rtFoot );\n\t\t}\n"
+    "\t\telse\n"
+    "\t\t\trtShellEye += abs( rtShell.w ) * rtShell.y / max( abs( dot( normalize( inNormal ), normalize( inPos ) ) ), 0.25f );\n"
+    "\t}\n")
+for name in ("void FFFragmentMainTexLit(", "void FFFragmentMainTexLitCol("):
+    fn_rep(name, "\t\t\t\t\t\tuniform float4 rtRelief,\n",
+           "\t\t\t\t\t\tuniform float4 rtRelief,\n\t\t\t\t\t\tuniform float4 rtShell,\n\t\t\t\t\t\tuniform float4 rtWind,\n\t\t\t\t\t\tuniform float4 rtBlade,\n")
+    fn_rep(name, "\tfloat3 rtAmbient;\n\tfloat3 rtSpec;\n\tfloat rtSun = RtLight(", MESH_FOOT + "\tfloat3 rtAmbient;\n\tfloat3 rtSpec;\n\tfloat rtSun = RtLight(")
+    fn_rep(name, "inWPos, length( inPos ), lightAmbientCol, lightDiffuseCol, rtAmbient, rtSpec );",
+           "float4( rtShellW, inWPos.zw ), rtShellEye, lightAmbientCol, lightDiffuseCol, rtAmbient, rtSpec );")
+    fn_rep(name, "\trtSun *= rtReliefShadow;\n", "\trtSun *= rtReliefShadow * rtShellSun;\n")
+fn_rep("void FFFragmentMainTexLit(", "\tfloat4 texCol = tex2D( texture0, rtUv, ddx( inTexCoord0 ), ddy( inTexCoord0 ) );\n",
+       "\tfloat4 texCol = tex2D( texture0, rtShellUv + rtUv - inTexCoord0, ddx( inTexCoord0 ), ddy( inTexCoord0 ) );\n"
+       "\ttexCol.rgb *= rtShellShade;\n")
+fn_rep("void FFFragmentMainTexLitCol(", "tex2D( texture0, rtUv, ddx( inTexCoord0 ), ddy( inTexCoord0 ) ).rgb + additiveCol",
+       "tex2D( texture0, rtShellUv + rtUv - inTexCoord0, ddx( inTexCoord0 ), ddy( inTexCoord0 ) ).rgb * rtShellShade + additiveCol")
+p.write_text(s, encoding="latin1", newline="")
+# ---- end moss: grass shells on object meshes ----
+
 # ---- HDR for the film post-processing (post.c, hdr = 1 in wumrt.ini) ----
 # The lit shaders clamp their colour to 0..1. Into the game's 8-bit scene texture the hardware
 # clamps the same way, so nothing changes there; with hdr = 1 the scene texture holds 16-bit

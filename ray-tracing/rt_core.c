@@ -609,6 +609,7 @@ static struct layer_mat {
     float coat;                     /* clear coat (wumrt_materials.ini 6th column, 0..1): toy plastic, car paint */
     float shell_h, shell_d;         /* grass or moss: relative height and blade density (0 = no shells) */
     int terrain_logged;
+    int mesh_logged;                /* moss: its hash went to the log as an object mesh texture */
     u32 kind;                       /* what the terrain is made of (scatter.c: SK_*), 0 = not listed */
     float scat_d;                   /* rock or sand: how many stones, relative to the setting */
     u32 chr;                        /* on the characters (wumrt_characters.ini): 1 skin, 2 skin with the eyes, 3 eye */
@@ -1028,6 +1029,24 @@ int rt_shell(u32 tex, float *out)
     }
     /* moss: rock textures get short moss shells on their tops (2 = rock moss) */
     if (m->shell_h <= 0 && m->kind == 3 && moss_rock > 0) { out[0] = 0.3f; out[1] = 1.6f; return 2; }
+    if (m->shell_h <= 0) return 0;
+    out[0] = m->shell_h; out[1] = m->shell_d;
+    return 1;
+}
+
+/* moss: mesh_shells. A sun-lit object mesh's texture: 1 (and its height and density) if it is
+   tagged grass or moss in wumrt_surfaces.ini, else 0. The first time a texture shows up its hash
+   goes to the log ("rt: mesh texture"), which is how a mesh ground's texture is found. */
+int rt_mesh_shell(u32 tex, float *out)
+{
+    struct layer_mat *m;
+    if (!tex || tex >= 65536) return 0;
+    if (!layer_of_tex[tex] && (!gl_init() || !layer_for_texture(tex))) return 0;
+    m = &mats[layer_of_tex[tex]];
+    if (!m->mesh_logged) {
+        m->mesh_logged = 1;
+        rt_log("rt: mesh texture %08x%s", m->hash, m->shell_h > 0 ? " (shell layers)" : "");
+    }
     if (m->shell_h <= 0) return 0;
     out[0] = m->shell_h; out[1] = m->shell_d;
     return 1;

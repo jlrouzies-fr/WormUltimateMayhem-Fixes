@@ -197,11 +197,12 @@ shell_shadow = 0      # 1 = the blades shade each other and the ground from the 
 grass_wind = 0        # wind sway of the shells and the border tufts (0 = still, 1 = gentle)
 grass_patches = 0     # painted colour patches over the grass (0 = one flat green, 1 = full)
 moss_rock = 0         # short moss cushions on up-facing rock (0 = off)
-shell_skip_alpha = 0  # 1 = no shell layers on alpha-tested or blended terrain draws (stops a square of blades on foliage cards; main's ini sets 1)
 shell_foot = 0        # 1 = a blade takes the traced light at its own foot (stops shadows flickering on the grass)
-flowers = 0           # chunky flower clusters on grass (density, 0 = off)
-mushrooms = 0         # mushroom clusters on grass
-seashells = 0         # sea shells on sand
+shell_skip_alpha = 0  # 1 = no shell layers on alpha-tested or blended terrain draws (stops a square of blades on foliage cards; main's ini sets 1)
+mesh_shells = 0       # 1 = grass shells also on object meshes whose texture is tagged grass (flat ground made of a mesh, e.g. This Game Does Dragon)
+flowers = 0           # sparse chunky flower clusters on grass (density, 0 = off)
+mushrooms = 0         # sparse mushroom clusters on grass
+seashells = 0         # a few sea shells on sand
 vines = 0             # vines and moss drips hanging from cliff tops
 cloud_shadows = 0     # soft drifting cloud shadows, strength 0..1 (0 = off)
 cloud_scale = 160     # size of a cloud, world units
@@ -634,15 +635,17 @@ and shadow); edges are aliased like the rest of the game (no anti-aliasing).
 
 Crafted ground detail, made by `scatter.c` from the terrain's own triangles like the stones
 (which stay under `scatter`), each with its own setting (a density, 0 = off, the default):
-- `flowers`: clusters of 3 to 6 chunky flowers on flat grass, a stem standing out of the shells
-  (3.8 to 5.6 units) and a five-petal star 1 to 1.5 units across in one of six bright colours
+- `flowers`: sparse clusters of 2 or 3 big chunky flowers on flat grass, a stem standing out of the shells
+  (5 to 6.5 units) and a five-petal star 5.2 to 6.8 units across in one of six bright colours
   (white, yellow, pink, red, lilac, blue) with a yellow middle, seen from both sides;
-- `mushrooms`: clusters of 2 to 4 on flat grass, a pale six-sided stem 3.2 to 5 units tall and
-  a domed cap 3 to 4.8 units across (red, orange, brown, tan or plum) with paler gills;
-- `seashells`: on flat sand, ribbed scallop fans 2 to 3 units across in pastel pink, peach,
+- `mushrooms`: one or two at a time on flat grass, a pale six-sided stem 4.2 to 6 units tall and
+  a domed cap 6 to 8 units across (red, orange, cream, tan or pink) with paler gills;
+- `seashells`: on flat sand, few ribbed scallop fans 4.8 to 6.4 units across in pastel pink, peach,
   cream or lilac, and now and then a conch;
 - `vines`: from the top edges of rock cliffs with ground behind them, columns of leafy green
-  clumps hanging down (now and then a flower at the end), or clusters of chunky moss drips.
+  clumps hanging down (now and then a flower at the end), or clusters of chunky moss drips, about one per 12 units of cliff edge.
+  All are kept sparse and bright (the user rejected small dark specks); with `shell_skip_alpha = 1`
+  no decor is made on alpha-tested or blended terrain draws (the game's foliage cards).
 They are drawn in their own vertex colours: their texture coordinate z is 1, the terrain
 vertex program passes it on (only for these draws) and the fragment program then skips the
 texture, so the colours stay bright whatever ground they stand on; the game's lighting and the

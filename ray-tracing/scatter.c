@@ -608,7 +608,7 @@ static const float sc_petal[6][3] = {
    petals, seen from both sides. */
 static void sc_flower(const float *foot, const float *up, const float *uv, u32 *rs)
 {
-    float sz = SC.size, h = sz * (3.8f + 1.8f * sc_rf(rs)), R = sz * (1.0f + 0.5f * sc_rf(rs));
+    float sz = SC.size, h = sz * (5.0f + 1.5f * sc_rf(rs)), R = sz * (2.6f + 0.8f * sc_rf(rs));
     float stem[3] = { 0.3f, 0.62f, 0.2f }, stem2[3] = { 0.42f, 0.75f, 0.28f };
     const float *pc = sc_petal[sc_rand(rs) % 6];
     float pd[3], ctr[3] = { 1.0f, 0.78f, 0.15f }, cn[3], t1[3], t2[3], c[3], tilt[3], fn[3], bn[3];
@@ -620,7 +620,7 @@ static void sc_flower(const float *foot, const float *up, const float *uv, u32 *
         lean[j] = up[j] + (t1[j] * (sc_rf(rs) - 0.5f) + t2[j] * (sc_rf(rs) - 0.5f)) * 0.35f;
     }
     sc_norm(lean);
-    sc_fspike(foot, lean, h * 1.05f, sz * 0.24f, uv, stem, stem2, a0);
+    sc_fspike(foot, lean, h * 1.05f, sz * 0.4f, uv, stem, stem2, a0);
     for (j = 0; j < 3; j++) c[j] = foot[j] + lean[j] * h;
     for (j = 0; j < 3; j++) tilt[j] = up[j] + (t1[j] * (sc_rf(rs) - 0.5f) + t2[j] * (sc_rf(rs) - 0.5f)) * 0.7f;
     sc_norm(tilt);
@@ -641,12 +641,12 @@ static void sc_flower(const float *foot, const float *up, const float *uv, u32 *
 }
 
 static const float sc_cap[5][3] = {
-    { 0.88f, 0.16f, 0.1f }, { 0.96f, 0.52f, 0.12f }, { 0.62f, 0.38f, 0.2f }, { 0.9f, 0.74f, 0.48f }, { 0.75f, 0.3f, 0.55f } };
+    { 0.88f, 0.16f, 0.1f }, { 0.96f, 0.52f, 0.12f }, { 0.95f, 0.85f, 0.6f }, { 0.9f, 0.74f, 0.48f }, { 0.92f, 0.45f, 0.62f } };
 
 /* A mushroom: a pale six-sided stem and a domed cap (top colour, paler gills under it). */
 static void sc_mushroom(const float *foot, const float *up, const float *uv, u32 *rs)
 {
-    float sz = SC.size, H = sz * (3.2f + 1.8f * sc_rf(rs)), rs_ = sz * (0.42f + 0.25f * sc_rf(rs)), Rc = sz * (1.5f + 0.9f * sc_rf(rs));
+    float sz = SC.size, H = sz * (4.2f + 1.8f * sc_rf(rs)), rs_ = sz * (0.7f + 0.3f * sc_rf(rs)), Rc = sz * (3.0f + 1.0f * sc_rf(rs));
     float stemc[3] = { 0.96f, 0.93f, 0.84f }, gill[3] = { 0.86f, 0.78f, 0.66f }, t1[3], t2[3], ax[3], capc[3], capt[3];
     const float *cc = sc_cap[sc_rand(rs) % 5];
     float a0 = 6.2831853f * sc_rf(rs);
@@ -706,7 +706,7 @@ static const float sc_shellc[4][3] = {
 /* A sea shell lying on the sand: a ribbed scallop fan, or now and then a conch (a spike on its side). */
 static void sc_seashell(const float *foot, const float *n, const float *uv, u32 *rs)
 {
-    float sz = SC.size, R = sz * (1.0f + 0.6f * sc_rf(rs)), t1[3], t2[3], a0 = 6.2831853f * sc_rf(rs), dir[3], side[3];
+    float sz = SC.size, R = sz * (2.4f + 0.8f * sc_rf(rs)), t1[3], t2[3], a0 = 6.2831853f * sc_rf(rs), dir[3], side[3];
     const float *pc = sc_shellc[sc_rand(rs) % 4];
     float lite[3], dark[3];
     int k, j;
@@ -741,7 +741,7 @@ static void sc_seashell(const float *foot, const float *n, const float *uv, u32 
 }
 
 static const float sc_leaf[4][3] = {
-    { 0.26f, 0.62f, 0.2f }, { 0.36f, 0.72f, 0.22f }, { 0.2f, 0.52f, 0.26f }, { 0.46f, 0.76f, 0.3f } };
+    { 0.26f, 0.62f, 0.2f }, { 0.36f, 0.72f, 0.22f }, { 0.3f, 0.62f, 0.3f }, { 0.46f, 0.76f, 0.3f } };
 
 /* moss decor for one terrain triangle (object space; up: object-space world up). */
 static void sc_decor(struct sc_set *s, const struct sc_tri *T, const float *up, int grassok, u32 *rs)
@@ -751,17 +751,17 @@ static void sc_decor(struct sc_set *s, const struct sc_tri *T, const float *up, 
     if (s->kind == SK_GRASS && grassok && T->slope > 0.75f) {
         int kind;
         for (kind = 0; kind < 2; kind++) {
-            float per = (kind == 0 ? 0.0011f : 0.0006f) * SC.decor[kind] / (sz * sz), want = T->area * per;
+            float per = (kind == 0 ? 0.0003f : 0.0002f) * SC.decor[kind] / (sz * sz), want = T->area * per;
             if (SC.decor[kind] <= 0) continue;
             n = (u32)want + (sc_rf(rs) < want - floorf(want) ? 1 : 0);
             for (q = 0; q < n && q < 8; q++) {
                 float b1 = sc_rf(rs), b2 = sc_rf(rs), foot[3], uv[2], col[4], t1[3], t2[3];
-                u32 m, cnt = (kind == 0 ? 3 : 2) + sc_rand(rs) % (kind == 0 ? 4 : 3);
+                u32 m, cnt = (kind == 0 ? 2 : 1) + sc_rand(rs) % 2;
                 if (b1 + b2 > 1) { b1 = 1 - b1; b2 = 1 - b2; }
                 sc_lerp_corner(T, 1 - b1 - b2, b1, b2, foot, uv, col);
                 sc_basis(up, t1, t2);
                 for (m = 0; m < cnt; m++) {
-                    float a = 6.2831853f * sc_rf(rs), r = sz * (kind == 0 ? 2.6f : 2.2f) * sqrtf(sc_rf(rs)), f[3];
+                    float a = 6.2831853f * sc_rf(rs), r = sz * (kind == 0 ? 4.0f : 3.5f) * sqrtf(sc_rf(rs)), f[3];
                     int j;
                     for (j = 0; j < 3; j++) f[j] = foot[j] + (t1[j] * cosf(a) + t2[j] * sinf(a)) * r;
                     if (kind == 0) sc_flower(f, up, uv, rs); else sc_mushroom(f, up, uv, rs);
@@ -771,7 +771,7 @@ static void sc_decor(struct sc_set *s, const struct sc_tri *T, const float *up, 
         }
     }
     if (s->kind == SK_SAND && SC.decor[2] > 0 && T->slope > 0.7f) {
-        float want = T->area * 0.0012f * SC.decor[2] / (sz * sz);
+        float want = T->area * 0.0003f * SC.decor[2] / (sz * sz);
         n = (u32)want + (sc_rf(rs) < want - floorf(want) ? 1 : 0);
         for (q = 0; q < n && q < 8; q++) {
             float b1 = sc_rf(rs), b2 = sc_rf(rs), foot[3], uv[2], col[4];
@@ -811,7 +811,7 @@ static void sc_decor(struct sc_set *s, const struct sc_tri *T, const float *up, 
             ho[1] = hor[0] * s->model[4] + hor[1] * s->model[5] + hor[2] * s->model[6];
             ho[2] = hor[0] * s->model[8] + hor[1] * s->model[9] + hor[2] * s->model[10];
             sc_norm(ho);
-            n = (u32)(len / (5.0f * sz) * SC.decor[3] + sc_rf(rs));
+            n = (u32)(len / (12.0f * sz) * SC.decor[3] + sc_rf(rs));
             for (q = 0; q < n && q < 24; q++) {
                 float tt = sc_rf(rs), foot[3], uv[2], col[4], b0 = 0, b1 = 0, b2 = 0, top[3];
                 if (k == 0) { b0 = 1 - tt; b1 = tt; } else if (k == 1) { b1 = 1 - tt; b2 = tt; } else { b2 = 1 - tt; b0 = tt; }
@@ -824,7 +824,7 @@ static void sc_decor(struct sc_set *s, const struct sc_tri *T, const float *up, 
                     const float *lc = sc_leaf[sc_rand(rs) % 4];
                     if ((float)segs * 1.5f * sz > drop) segs = (u32)(drop / (1.5f * sz));
                     for (m = 0; m < segs; m++) {
-                        float cpos[3], r = sz * (1.15f - 0.08f * (float)m) * (0.85f + 0.3f * sc_rf(rs)), lcol[3];
+                        float cpos[3], r = sz * (1.6f - 0.1f * (float)m) * (0.85f + 0.3f * sc_rf(rs)), lcol[3];
                         for (j = 0; j < 3; j++) {
                             cpos[j] = top[j] - up[j] * (sz * (0.6f + 1.5f * (float)m)) + ho[j] * (sz * (0.35f + 0.25f * sinf(along + (float)m)));
                             lcol[j] = lc[j] * (0.92f + 0.12f * sc_rf(rs));
@@ -840,7 +840,7 @@ static void sc_decor(struct sc_set *s, const struct sc_tri *T, const float *up, 
                 } else {
                     /* moss drips: chunky green spikes hanging down */
                     u32 m, cnt = 2 + sc_rand(rs) % 3;
-                    float mroot[3] = { 0.36f, 0.66f, 0.24f }, mtip[3] = { 0.22f, 0.48f, 0.18f };
+                    float mroot[3] = { 0.36f, 0.66f, 0.24f }, mtip[3] = { 0.3f, 0.58f, 0.22f };
                     for (m = 0; m < cnt; m++) {
                         float b[3], d[3], L = sz * (2.0f + 3.0f * sc_rf(rs));
                         if (L > drop * 0.8f) L = drop * 0.8f;
