@@ -115,7 +115,7 @@ void main()
         Scorch s = sc[i];
         vec3 q = p - s.p.xyz;
         float R = s.p.w;
-        if (dot(q, q) > R * R * 2.2) continue;
+        if (dot(q.xz, q.xz) > R * R * 1.2 || q.y > R || -q.y > 2.7 * R) continue;
         float ang = atan(q.z, q.x);
         float seed = s.a.y * 6.2831853;
         // a few big lobes (chunky), no fine wobble
@@ -123,7 +123,9 @@ void main()
         // a mark on whatever surface lies under (or around) the centre: horizontal distance,
         // and up to 1.2 R above or below it, so a centre placed at a worm's height still marks the ground
         float r = length(q.xz) / (R * lobes);
-        float vert = 1.0 - smoothstep(0.8, 1.2, abs(q.y) / R);
+        // projected DOWN: a blast's light sits in its fireball, often well above the ground, so
+        // the mark reaches surfaces up to 2.6 R below its centre but only 0.9 R above it
+        float vert = q.y >= 0.0 ? 1.0 - smoothstep(0.5, 0.9, q.y / R) : 1.0 - smoothstep(2.0, 2.6, -q.y / R);
         // a solid shape with a defined edge: a toasted brown core, a lighter warm ring round it
         float k = (1.0 - smoothstep(0.62, 0.78, r)) * vert;
         rim = max(rim, (smoothstep(0.55, 0.7, r) * (1.0 - smoothstep(0.9, 1.0, r))) * vert * s.a.w);
