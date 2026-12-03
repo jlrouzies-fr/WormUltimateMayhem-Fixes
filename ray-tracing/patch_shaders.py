@@ -437,12 +437,15 @@ float RtShell( float4 rtShell, float4 rtWind, float upY, float2 texUv, float3 po
 	// field into speckle. Below N pixels a cell, all of that fades towards an even tone.
 	if ( calmPx > 0 )
 	{
-		float pxCell = 1 / max( max( uvPerPixel.x * cells.x, uvPerPixel.y * cells.y ), 1e-6f );
+		float pxCell = 1 / max( perPixel, 1e-6f );		// continuous: before the grid is coarsened and rounded
 		calm = saturate( ( calmPx - pxCell ) / ( 0.6f * calmPx ) );
 		// seen at a grazing angle the blades crowd into streaks of tips and gaps: calm there too
 		float graze = abs( dot( n, normalize( pos ) ) );
 		calm = max( calm, saturate( ( 0.3f - graze ) / 0.2f ) );
 	}
+	// calm blades are cut to half their height: fewer tip pixels far away
+	if ( t > 1 - 0.5f * calm )
+		return 0;
 	float2 g0 = texUv * cells;
 	// The layers are flat slices: seen at a grazing angle their steps line up into visible
 	// bands. A fixed noise over the surface (finer than a cell) moves each pixel's slice height
@@ -501,20 +504,20 @@ float RtShell( float4 rtShell, float4 rtWind, float upY, float2 texUv, float3 po
 		// The ground under the blades is in their shade: less where the blades' own sun shadows
 		// already darken it
 		shade = lerp( 1, rtShell.w > 0 ? 0.8f : 0.65f, lod );
-		shade = lerp( shade, 0.92f, calm * 0.8f );
+		shade = lerp( shade, 0.92f, calm );
 		if ( rtWind.w > 0 )		// moss: rock ground is shaded and greened only under the moss
 			shade = lerp( float3( 1, 1, 1 ), shade * float3( 0.8f, 1.0f, 0.65f ), mossMask );
 		if ( rtWind.z > 0 )
-			shade *= RtPatches( wpos, rtWind.z );
+			shade *= RtPatches( wpos, rtWind.z * ( 1 - 0.7f * calm ) );
 		return 1;
 	}
 	uv = footG / cells;
-	shade = lerp( coverShade, 1.0f, calm * 0.8f );
+	shade = lerp( coverShade, 1.0f, calm );
 	if ( rtWind.w > 0 )		// moss: rock-coloured blades turned moss green
 		shade *= float3( 0.62f, 1.12f, 0.42f );
 	// a blade takes the patch colour at its foot, so it is one colour
 	if ( rtWind.z > 0 )
-		shade *= RtPatches( uv * float2( length( pu ), length( pv ) ), rtWind.z );
+		shade *= RtPatches( uv * float2( length( pu ), length( pv ) ), rtWind.z * ( 1 - 0.7f * calm ) );
 	return 1;
 }
 """
