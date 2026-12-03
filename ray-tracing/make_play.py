@@ -29,7 +29,7 @@ FILES = ["WormsMayhem.exe", "MemoryBufferedFilter.dll", "cg.dll", "cgGL.dll", "f
 PATTERNS = ["wumrt_*.comp", "wumrt_*.ini"]       # wumrt.ini itself is written below
 LINKS = {"Data": ROOT / "Data", "EFMV": ROOT / "EFMV", "speech": ROOT / "speech",
          "wumrt_textures": SRC / "wumrt_textures"}
-PLAY_SETTINGS = {"sandbox": "0", "frame_timer": "0"}     # plus scale from the command line
+PLAY_SETTINGS = {"sandbox": "0", "frame_timer": "1", "gpu_profile": "1"}   # plus scale; frame_timer + gpu_profile on (cost ~0) so `WUMRT_PLAY=1 py -3 rt.py rtstat 2` reads real per-pass times while playing
 
 
 def running_from(folder):
