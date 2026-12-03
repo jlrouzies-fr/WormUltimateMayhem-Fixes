@@ -1522,7 +1522,7 @@ static void before_draw(u32 kind, GLenum mode, u32 first, u32 count, GLenum ityp
             fp->p_rt_params, 1.0f, inv[0], inv[1], msize[3]);
         if (fp->p_rt_params2)
             real_cgGLSetParameter4f(
-                fp->p_rt_params2, msize[0] * inv[0] < 0.999f ? (light_edge_on >= 2 ? 3.0f : light_edge_on ? 2.0f : 1.0f) : 0.0f, msize[0], msize[1], msize[2]);
+                fp->p_rt_params2, msize[0] * inv[0] < 0.999f ? (light_edge_on >= 3 ? 4.0f : light_edge_on == 2 ? 3.0f : light_edge_on ? 2.0f : 1.0f) : 0.0f, msize[0], msize[1], msize[2]);
         if (fp->p_rt_char) {
             /* rtChar = (what this draw is on the worms: 0 nothing, 1 skin, 2 skin holding the eyes,
                3 an eye; light wrap; rim light; light through thin parts), rtChar2 = (catchlight

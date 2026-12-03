@@ -74,8 +74,18 @@ float RtLight( sampler2D rtMask, sampler2D rtBounce, sampler2D rtRefl, float4 rt
 		// own plane at the tap's screen position, so light from the grass behind a leaf (or the
 		// leaf in front of the grass) does not bleed across the edge in blocks of mask pixels.
 		float edgeAware = rtParams2.x > 1.5f ? 1.0f : 0.0f;
+		// light_edge = 3 (rtParams2.x = 4): only the plane test decides (no fixed 3% test in front of
+		// it), with the slope as it is up to 12% of the distance per pixel, so grazing floors and walls
+		// blend all four taps; a steeper "slope" is a 2 x 2 pixel block straddling an edge: none then.
+		float planeOnly = rtParams2.x > 3.5f ? 1.0f : 0.0f;
 		float slopeCap = 0.03f * eyeDist;
-		float2 slope = clamp( float2( ddx( eyeDist ), ddy( eyeDist ) ), -slopeCap, slopeCap );	// per screen pixel
+		float2 slope0 = float2( ddx( eyeDist ), ddy( eyeDist ) );
+		float2 slope = clamp( slope0, -slopeCap, slopeCap );	// per screen pixel
+		if ( planeOnly > 0.5f )
+		{
+			float big = 0.12f * eyeDist;
+			slope = float2( abs( slope0.x ) > big ? 0 : slope0.x, abs( slope0.y ) > big ? 0 : slope0.y );
+		}
 		for ( int j = 0; j < 2; j++ )
 		{
 			for ( int i = 0; i < 2; i++ )
@@ -90,7 +100,7 @@ float RtLight( sampler2D rtMask, sampler2D rtBounce, sampler2D rtRefl, float4 rt
 					float e = ( m.y - eyeDist - expect ) / te;
 					w = abs( e ) > 6.0f ? 0.0f : w / ( 1.0f + e * e * e * e );
 				}
-				if ( abs( m.y - eyeDist ) <= tol && w > 0 )
+				if ( ( planeOnly > 0.5f || abs( m.y - eyeDist ) <= tol ) && w > 0 )
 				{
 					sum += m * w;
 					bsum += tex2D( rtBounce, tc ).xyz * w;
@@ -148,7 +158,7 @@ float RtLight( sampler2D rtMask, sampler2D rtBounce, sampler2D rtRefl, float4 rt
 	}
 	else
 		ambient = ambientCol * lerp( 1, r.z, rtParams2.w ) + diffuseCol * bounce * rtParams.w;
-	if ( rtParams2.x > 2.5f )		// textures: light_edge = 2, debug colours
+	if ( rtParams2.x > 2.5f && rtParams2.x < 3.5f )		// textures: light_edge = 2, debug colours
 	{
 		if ( valid < 0.5f )
 			ambient = float3( 4, 0, 4 );		// magenta: no mask pixel matched, the game's own light

@@ -37,6 +37,7 @@ uniform vec4 uFrame;       // focus smoothing per frame, frame number, what PASS
 uniform vec4 uSun;        // the sun on screen (0..1), 1 if in front of the camera, glare strength
 uniform vec4 uSunCol;     // the sun's colour (linear), glare size
 uniform vec4 uAuto;       // auto exposure strength (0 = off), the scene key it aims at (linear), adaptation per frame, most it may brighten
+uniform vec4 uDark;       // dark_lift: shadow lift strength (0 = off), night 0..1 (no lift at night), -, -
 uniform vec4 uLift;       // per-level grade (grade.c, wumrt_grades.ini): lift rgb (shadows), 1 = on
 uniform vec4 uGamma;      // per-level grade: gamma rgb (midtones), -
 uniform vec4 uGain;       // per-level grade: gain rgb, saturation
@@ -300,6 +301,14 @@ void main()
     }
     // contrast around middle grey, in log space
     c = 0.18 * pow(max(c, vec3(1e-6)) / 0.18, vec3(uTone.y));
+    // dark_lift: a dark day scene (more than 1 stop under the key, measured) gets readable shadows; never at night
+    if (uDark.x > 0.0) {
+        vec4 ft = texelFetch(uFocusTex, ivec2(0), 0);
+        float under = ft.w > 0.5 ? clamp((log2(uAuto.y) - ft.z - 1.0) / 4.0, 0.0, 1.0) : 0.0;
+        float k = uDark.x * under * (1.0 - uDark.y);
+        float yd = luma(c);   // shadow gamma below mid grey: lifts dark tones, keeps their hue and true black
+        if (k > 0.0 && yd < 0.18) c *= min(pow(max(yd, 1e-5) / 0.18, -0.35 * k), 4.0);
+    }
     // saturation
     float y = luma(c);
     vec3 ch = c - y;

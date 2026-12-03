@@ -1035,8 +1035,8 @@ void main()
                 } else if (pLook > -2.5) {                          // metal
                     vec3 tint = mix(vec3(1.0), min(pColour * 1.6, vec3(1.0)), m.z);
                     add = tint * (0.18 * uMatLook.z * 3.9 * pow(nh, 90.0));
-                    float rim = pow(1.0 - max(dot(n, -d), 0.0), 4.0);  // sky towards the outline only
-                    spec += skyColour(reflect(d, n), 4.0) * tint * (0.25 * uMatLook.z * s * rim);
+                    float rim = pow(1.0 - max(dot(n, -d), 0.0), 2.5);  // sky towards the outline (v2: wider, stronger)
+                    spec += skyColour(reflect(d, n), 4.0) * tint * (0.45 * uMatLook.z * s * rim);
                     dbg = vec3(0.0, 0.4, 0.6);
                 } else {                                            // stone
                     float top = smoothstep(0.25, 0.85, n.y);
