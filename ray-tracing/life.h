@@ -14,6 +14,8 @@ void life_apply(GLuint scene, u32 w, u32 h, int rgba8);
 /* From fx.c: a new bright effect light (an explosion) at pos with the cluster's radius. */
 void life_note_explosion(const float *pos, float radius, float power);
 void life_frame_end(void);
+/* From rt_core.c: a new match started (terrain drawn again after menus/loading): scorch marks are cleared. */
+void life_new_match(void);
 void life_forget(void);                         /* GL context gone / reload */
 
 #endif
