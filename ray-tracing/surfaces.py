@@ -6,6 +6,13 @@ wumrt_surfaces.ini.
                                                  whose colour is mostly green, with their hashes
     python surfaces.py terrain [OUT_PREFIX]      contact sheet of the textures the running (or last)
                                                  sandbox match drew terrain with, from wumrt.log
+    python surfaces.py matches [NAMES] [OUT_PREFIX]   the same, one sheet and one list per match of this
+                                                 game start (the core logs "rt: terrain: match N starts");
+                                                 NAMES = level names in the order they were played,
+                                                 comma-separated, to label them and print ready-made
+                                                 [Level] / textures blocks for wumrt_grades.ini.
+                                                 Run `materials.py collect` in each match first, so the
+                                                 sheets have the pictures (out/matlib).
     python surfaces.py reload                    make the game read wumrt_surfaces.ini again
 
 A texture already listed in wumrt_surfaces.ini is marked with its kind. Labelling is by eye:
@@ -81,6 +88,27 @@ def main():
                 keys.append(m.group(1))
         sheets(keys, a[1] if len(a) > 1 else str(HERE / "out" / "terrain"))
         print(f"{len(keys)} terrain textures in this match: {' '.join(keys)}")
+    elif a[0] == "matches":
+        names = a[1].split(",") if len(a) > 1 and a[1] else []
+        prefix = a[2] if len(a) > 2 else str(HERE / "out" / "terrain_match")
+        text = LOG.read_text(errors="replace")
+        # the count restarts at every core reload: only the last session (from its "match 1")
+        cut = [g.start() for g in re.finditer(r"rt: terrain: match 1 starts", text)]
+        if cut:
+            print(f"last of {len(cut)} sessions in the log")
+            text = text[cut[-1] - 30 if cut[-1] >= 30 else 0:]
+        parts = re.split(r"rt: terrain: match (\d+) starts[^\n]*", text)
+        kinds = listed()
+        for i in range(1, len(parts) - 1, 2):
+            n = int(parts[i])
+            keys = list(dict.fromkeys(re.findall(r"rt: terrain texture ([0-9a-f]{8})", parts[i + 1])))
+            if not keys:
+                continue
+            name = names[n - 1].strip() if n - 1 < len(names) else f"match {n}"
+            sheets(keys, f"{prefix}{n}")
+            new = [k for k in keys if k not in kinds]
+            print(f"match {n} ({name}): {len(keys)} terrain textures, {len(new)} not in wumrt_surfaces.ini")
+            print(f"[{name}]\ntextures {' '.join(keys)}\n")
     elif a[0] == "reload":
         import rt
         rt.command(rt.attach(), 6, ".")

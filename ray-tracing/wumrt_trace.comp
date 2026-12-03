@@ -72,11 +72,18 @@ uniform int uNCaps;                     // how many (0 = no contact shadow)
 // [2] colour rgb, seed; [3] x = fade (far away)
 uniform mat4 uProps[24];
 uniform int uNProps;
+uniform vec4 uMatLook;                  // B4 mat_look: x strength (0 = off, < 0 debug), y wood, z metal, w stone
 uniform vec4 uProp;                     // x strength (0 = off, < 0 debug), y reach, z colour bleed, w foot height
 uniform vec4 uReflect;                  // x = 1: trace what the sea mirrors, y = 1: and what glossy surfaces mirror, z = strength of that, w = 1: smooth normals (see main)
 uniform mat4 uPrevVP;                   // last frame's view * projection
 uniform vec3 uPrevEye;
 uniform vec4 uCloud;                    // moss: cloud shadows: x = strength (0 = off), y = size of a cloud (world units), zw = drift (world units)
+// textures/perf (sun_probes): x = 1 or 2: where last frame's sun here was fully lit or fully
+// shadowed, that many probe rays decide when they agree with it (else the usual four, then all).
+uniform vec4 uSunCut;
+// textures/perf (sun_probe_n): x = how many sun probe rays decide "fully lit / fully shadowed"
+// before the rest of the samples are traced (0 = 4, as before; 2 or 3 = fewer).
+uniform vec4 uSunN;
 uniform vec4 uGiRate;                   // x = 1, 2 or 4: share of the pixel blocks that trace sky rays each frame is 1/x
 
 // ---- moss: cloud shadows ----------------------------------------------------------------
@@ -298,6 +305,19 @@ vec3 hitColour(float lod)
     return textureLod(uAlbedo, vec3(uv, layer), lod).rgb;
 }
 
+// B4 mat_look: the direction of the texture's v axis (alongV) or u axis across the last
+// closest hit's triangle, in world space, not normalised; zero where it has no coordinates.
+vec3 grainDir(bool alongV)
+{
+    if ((gUv0 >> 4) == (gUv1 >> 4) && (gUv1 >> 4) == (gUv2 >> 4)) return vec3(0.0);
+    Tri T = tris[gTri];
+    vec2 a = unpackUv(gUv0), b = unpackUv(gUv1) - a, c = unpackUv(gUv2) - a;
+    if (abs(b.x * c.y - b.y * c.x) < 1e-9) return vec3(0.0);
+    vec3 g = alongV ? T.e2 * b.x - T.e1 * c.x : T.e1 * c.y - T.e2 * b.y;
+    if (gInst >= 0) { Inst I = insts[gInst]; g = I.r0.xyz * g.x + I.r1.xyz * g.y + I.r2.xyz * g.z; }
+    return g;
+}
+
 // The sky as the game draws it, in direction d (see rt_sky_begin in rt_core.c for the layout).
 vec3 skyShown(vec3 d, float lod)
 {
@@ -429,7 +449,7 @@ vec2 octEncode(vec3 n)
     return e;
 }
 
-#ifdef FX_PASS
+#if defined(FX_PASS)
 // ---- light from effects (fx.c, wumrt_fx.comp) ------------------------------------------
 // Compiled from this same file with FX_PASS defined, as its own dispatch after the main
 // trace: for every pixel the main trace found a surface for, one shadow ray towards a random
@@ -488,6 +508,95 @@ void main()
     }
     imageStore(uFxVis, pix, vis);
 }
+#elif defined(LIFE_PASS)
+// ---- living light (life.c, wumrt_life.comp) ---------------------------------------------
+// One thread per particle (8 work groups of 64): its place this frame is a hash of its number
+// and the time, wrapped into a box anchored in the world around the view's focus (the box
+// follows the camera, the particles stay put and fade at its faces). Motes and leaves trace
+// one sun shadow ray each, so they glint only where the sun reaches them.
+struct Mote { vec4 p; vec4 c; vec4 x; };   // p: position, radius; c: colour, kind (1 mote, 2 firefly, 3 leaf); x: angle, aspect, sun, alpha
+layout(std430, binding = 9) writeonly buffer LifeBuf { Mote motes[]; };
+uniform vec4 uLife;     // motes, fireflies, time (s), night 0..1
+uniform vec4 uLife2;    // focus point, box width
+uniform vec4 uLife3;    // mote size, firefly size, mote brightness, firefly brightness
+uniform vec4 uLife4;    // leaves, leaf size
+
+uint lhash(uint x) { x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16; return x; }
+float lrand(uint id, uint k) { return float(lhash(id * 9781u + k * 6271u + 1u) & 0xffffffu) / 16777216.0; }
+
+void main()
+{
+    uint id = gl_WorkGroupID.x * 64u + gl_LocalInvocationIndex;
+    if (id >= 512u) return;
+    int nm = int(uLife.x), nf = int(uLife.y), nl = int(uLife4.x);
+    int i = int(id);
+    Mote m;
+    m.p = vec4(0.0); m.c = vec4(0.0); m.x = vec4(0.0);
+    int kind = i < nm ? 1 : i < nm + nf ? 2 : i < nm + nf + nl ? 3 : 0;
+    if (kind == 0) { motes[id] = m; return; }
+    float t = uLife.z;
+    vec3 F = uLife2.xyz;
+    float W = uLife2.w;
+    vec3 r = vec3(lrand(id, 1u), lrand(id, 2u), lrand(id, 3u));
+    vec3 ph = vec3(lrand(id, 4u), lrand(id, 5u), lrand(id, 6u)) * 6.2831853;
+    vec3 B, lo, drift;
+    if (kind == 1) {            // motes: a slow breeze, each bobbing on its own
+        B = vec3(W, W * 0.35, W);
+        lo = F - vec3(0.5 * W, 0.08 * W, 0.5 * W);
+        drift = vec3(5.0, 0.0, 2.0) * t
+              + vec3(sin(t * 0.31 + ph.x) * 7.0, sin(t * 0.47 + ph.y) * 4.0 + t * (r.x - 0.4) * 0.8, cos(t * 0.23 + ph.z) * 7.0);
+    } else if (kind == 2) {     // fireflies: lazy loops low over the ground
+        B = vec3(W * 0.7, 40.0, W * 0.7);
+        lo = F - vec3(0.35 * W, 6.0, 0.35 * W);
+        drift = vec3(sin(t * (0.2 + 0.2 * r.y) + ph.x) * 16.0, sin(t * (0.5 + 0.4 * r.z) + ph.y) * 5.0,
+                     cos(t * (0.17 + 0.2 * r.x) + ph.z) * 16.0) + vec3(0.6, 0.0, 0.3) * t;
+    } else {                    // leaves: falling, swaying side to side
+        B = vec3(W, W * 0.45, W);
+        lo = F - vec3(0.5 * W, 0.05 * W, 0.5 * W);
+        float fall = 5.0 + 4.0 * r.y;
+        drift = vec3(4.0 * t + sin(t * 1.3 + ph.x) * 6.0, -fall * t, 1.5 * t + cos(t * 1.1 + ph.z) * 5.0);
+    }
+    // world-anchored: the copy of the tiled pattern that falls inside the box
+    vec3 q = mod(r * B + drift - lo, B);
+    vec3 p = lo + q;
+    vec3 f = q / B;
+    vec3 e = smoothstep(vec3(0.0), vec3(0.1), f) * (1.0 - smoothstep(vec3(0.9), vec3(1.0), f));
+    float fade = e.x * e.y * e.z;
+    float size = kind == 1 ? uLife3.x * (0.7 + 0.6 * r.z) : kind == 2 ? uLife3.y : uLife4.y * (0.8 + 0.4 * r.x);
+    m.p = vec4(p, size);
+    float sunVis = 1.0;
+    if (fade > 0.003) {
+        // Only over land: pollen, leaves and fireflies belong near plants and ground, not
+        // over the open sea or the void around the level (ground within reach below).
+        vec3 unused;
+        float below = kind == 2 ? 70.0 : 110.0;
+        if (traceScene(p, vec3(0.0, -1.0, 0.0), below, true, unused) <= 0.0) fade = 0.0;
+    }
+    if (kind != 2 && fade > 0.003) {
+        vec3 unused;
+        sunVis = traceScene(p, uSun, 1e30, true, unused) > 0.0 ? 0.0 : 1.0;
+    }
+    if (kind == 1) {
+        float tw = 0.7 + 0.3 * sin(t * (2.0 + 2.0 * r.y) + ph.x);           // a slow glint
+        m.c = vec4(uSunCol * (0.55 * uLife3.z * tw * mix(0.08, 1.0, sunVis)), 1.0);
+        m.x = vec4(0.0, 1.0, sunVis, fade);         // day/night: wumrt_life.comp
+    } else if (kind == 2) {
+        float cyc = fract(t * (0.25 + 0.2 * r.x) + r.y);
+        float pulse = smoothstep(0.0, 0.12, cyc) * (1.0 - smoothstep(0.25, 0.5, cyc));
+        m.c = vec4(vec3(0.75, 1.0, 0.25) * (2.5 * uLife3.w), 2.0);
+        m.x = vec4(0.0, 1.0, 0.0, fade * pulse);
+    } else {
+        vec3 tint = mix(vec3(0.45, 0.62, 0.16), vec3(0.85, 0.48, 0.12), step(0.55, r.z));   // green or autumn orange
+        vec3 light = uSunCol * (sunVis * 0.9) + vec3(0.25, 0.28, 0.32);                     // sun + a little sky
+        m.c = vec4(tint * light, 3.0);
+        // tumbling: a slow turn in the picture plane, and a flip about the leaf's long axis
+        // (its width is |flip|, its sign says which face shows: the underside is paler)
+        float turn = t * (0.4 + 0.6 * r.x) * (r.y > 0.5 ? 1.0 : -1.0) + ph.y;
+        float flip = cos(t * (1.8 + 2.4 * r.x) + ph.z);
+        m.x = vec4(turn, flip, sunVis, fade);
+    }
+    motes[id] = m;
+}
 #else
 
 // gi_res = 2 (rt_core.c): indirect light at a quarter of the pixels. The threads are laid out
@@ -542,6 +651,28 @@ float visHit(ivec2 pix, vec3 o, vec3 d, out vec3 nWorld)
 
 // Whether last frame's accumulated indirect light covers the surface point p: the same test
 // the temporal pass makes (wumrt_temporal.comp). Only such pixels may skip their sky rays.
+// Last frame's (filtered) sun visibility at surface point p, if the four pixels around where p
+// was last frame that showed the same surface all agree on it to within 0.02; else -1.
+float prevSunUniform(vec3 p)
+{
+    vec4 clip = uPrevVP * vec4(p, 1.0);
+    if (clip.w <= 1e-4) return -1.0;
+    ivec2 size = imageSize(uPrevMask);
+    vec2 pp = (clip.xy / clip.w * 0.5 + 0.5) * vec2(size) - 0.5;
+    ivec2 base = ivec2(floor(pp));
+    float expect = length(p - uPrevEye), tol = 0.02 * expect + 0.3;
+    float lo = 2.0, hi = -1.0;
+    for (int j = 0; j < 2; j++)
+        for (int i = 0; i < 2; i++) {
+            ivec2 q = base + ivec2(i, j);
+            if (q.x < 0 || q.y < 0 || q.x >= size.x || q.y >= size.y) return -1.0;
+            vec4 pm = imageLoad(uPrevMask, q);
+            if (pm.w < 0.5 || abs(pm.y - expect) > tol) return -1.0;
+            lo = min(lo, pm.x); hi = max(hi, pm.x);
+        }
+    return hi - lo < 0.02 ? 0.5 * (lo + hi) : -1.0;
+}
+
 bool hasHistory(vec3 p)
 {
     vec4 clip = uPrevVP * vec4(p, 1.0);
@@ -591,6 +722,9 @@ void main()
         dist = min(t, FAR);
         float pLayer = hitLayer();
         vec3 pColour = uReflect.y > 0.5 ? hitColour(1.0) : vec3(0.5);
+        // B4 mat_look: wood's grain direction, taken now (later rays overwrite the hit's triangle)
+        float pLook = uMatLook.x != 0.0 && uReflect.y > 0.5 ? mats[2 * int(pLayer)].w : 0.0;
+        vec3 pGrain = pLook < -0.5 && pLook > -1.5 ? grainDir(pLook < -1.1) : vec3(0.0);
         n = normalize(n);
         if (dot(n, d) > 0.0) n = -n;                    // face the camera
         // Smooth normals (uReflect.w = 1): the surface the game shades is the curved one its
@@ -650,13 +784,26 @@ void main()
             vec3 lu = normalize(cross(uSun, abs(uSun.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0)));
             vec3 lv = cross(uSun, lu);
             float phi = 6.2831853 * ign(vec2(pix) + uParams.z * 5.588238);
-            int probes = min(samples, 4);
+            int probes = min(samples, uSunN.x > 0.5 ? clamp(int(uSunN.x), 2, 4) : 4);
             float lit = 0.0;
+            // sun_probes: fewer probes first where last frame was all lit or all shadowed here.
+            int early = probes;
+            float hs = -1.0;
+            if (uSunCut.x > 0.5 && uSunCut.x < float(probes) && uGi.x > 0.5) {
+                // The stored sun includes the cloud shadows (they drift slowly): judge it without them.
+                hs = prevSunUniform(uEye + d * t);
+                if (hs >= 0.0) hs = min(hs / max(cloudLight(p), 0.05), 1.0);
+                if (hs >= 0.0 && (hs < 0.02 || hs > 0.98)) early = uSunCut.x > 1.5 ? 2 : 1;
+            }
             for (int s = samples - 1; s >= 0; s--) {
                 float r = uParams.y * sqrt((float(s) + 0.5) / float(samples));
                 float a = float(s) * 2.39996323 + phi;
                 vec3 sd = normalize(uSun + lu * (r * cos(a)) + lv * (r * sin(a)));
                 if (traceScene(p, sd, 1e30, true, unused) < 0.0) lit += 1.0;
+                if (early < probes && s == samples - early && ((lit == 0.0 && hs < 0.02) || (lit == float(early) && hs > 0.98))) {
+                    lit *= float(samples) / float(early);
+                    break;
+                }
                 if (s == samples - probes && (lit == 0.0 || lit == float(probes))) {
                     lit *= float(samples) / float(probes);
                     break;
@@ -814,7 +961,7 @@ void main()
                     bounce = vec3(1.0 - csKeep, 0.0, 0.0) * 2.0;
             }
             bounce += pBleed;                       // B4 prop_contact: a little of the prop's colour
-            if (pDebug >= 0.0) bounce = vec3(0.0, pDebug, 0.0) * 2.0;     // prop_contact < 0: the band as green light
+            if (pDebug > 0.0) bounce += vec3(0.0, pDebug, 0.0) * 2.0;     // prop_contact < 0: the band as green light
         }
 
         // What the surface mirrors, if its material is glossy enough to show it: one ray
@@ -845,6 +992,45 @@ void main()
                 float fc = 0.04 + 0.96 * pow(1.0 - max(dot(h, -d), 0.0), 5.0);
                 float lobe = 16.2 * pow(nh, 400.0);
                 spec += uSunCol * min(coat * fc * lobe * nl * vis, 4.0);
+            }
+            // B4 mat_look (smoke stream): wood, metal and stone answer the sun like film
+            // materials (wumrt_looks.ini; METAL 1 is metal, terrain rock is stone). Analytic
+            // lobes, no rays, nothing random, so no noise:
+            //   wood: a soft warm sheen across the grain's fibres (Kajiya-Kay, soft normal falloff),
+            //         brighter on the texture's light fibres than on its dark lines;
+            //   metal: a tighter highlight (Blinn-Phong 90) in its own colour (white on painted
+            //         metal) and a little of the sky above it;
+            //   stone: a broad soft highlight (Blinn-Phong 6) on faces that look up.
+            // uMatLook.x < 0 paints the kinds instead: wood orange, metal cyan, stone violet.
+            if (pLook < -0.5) {
+                float s = abs(uMatLook.x);
+                vec3 h = normalize(uSun - d);
+                float nl = max(dot(n, uSun), 0.0), nh = max(dot(n, h), 0.0);
+                vec3 add = vec3(0.0), dbg;
+                if (pLook > -1.5) {                                 // wood
+                    vec3 tg = pGrain - n * dot(n, pGrain);
+                    float lobe;
+                    if (dot(tg, tg) > 1e-12) {
+                        tg = normalize(tg);
+                        float th = dot(h, tg);      // fibre (Kajiya-Kay) lobe, soft falloff from the normal
+                        lobe = pow(max(1.0 - th * th, 0.0), 6.0) * smoothstep(0.25, 0.95, nh);
+                    } else lobe = pow(nh, 12.0);
+                    float avg = dot(textureLod(uAlbedo, vec3(0.5, 0.5, pLayer), 7.0).rgb, vec3(0.3, 0.59, 0.11));
+                    float fib = clamp(dot(pColour, vec3(0.3, 0.59, 0.11)) / max(avg, 0.02), 0.5, 1.6);
+                    add = mix(pColour * 1.4, vec3(1.0, 0.8, 0.58), 0.55) * (0.22 * uMatLook.y * lobe * fib);
+                    dbg = vec3(0.6, 0.3, 0.05);
+                } else if (pLook > -2.5) {                          // metal
+                    vec3 tint = mix(vec3(1.0), min(pColour * 1.6, vec3(1.0)), m.z);
+                    add = tint * (0.18 * uMatLook.z * 3.9 * pow(nh, 90.0));
+                    spec += skyColour(n, 4.0) * tint * (0.06 * uMatLook.z * s);
+                    dbg = vec3(0.0, 0.4, 0.6);
+                } else {                                            // stone
+                    float top = smoothstep(0.25, 0.85, n.y);
+                    add = mix(pColour, vec3(1.0), 0.4) * (0.22 * uMatLook.w * 0.6 * pow(nh, 6.0) * top);
+                    dbg = vec3(0.4, 0.2, 0.5);
+                }
+                spec += uSunCol * min(add * (nl * vis * s), vec3(3.0));
+                if (uMatLook.x < 0.0) spec += dbg * 0.35;
             }
         }
     }

@@ -126,9 +126,18 @@ void rt_set_gi(int on, float sky_gain, float bounce_gain, float tint);
    every 2nd frame, every 4th (the rest keep their accumulated value); far_dist > 0 halves the
    sky rays of pixels farther than that (world units). */
 void rt_set_gi_rate(int rate, float far_dist);
+/* textures: sun_probe_n = 2 or 3: that many probe rays decide whether a pixel is fully lit or fully
+   shadowed before the other sun samples are traced (0 = off: 4, as before). */
+void rt_set_sun_probe_n(int n);
+/* textures: sun_probes = 1 or 2: where last frame's sun at the same surface was all lit or all
+   shadowed, that many probe rays decide if they agree (else the usual 4, then the full set). 0 = off. */
+void rt_set_sun_probes(int n);
+/* textures: gpu_profile = 1: GPU time of each tracer pass, logged as a mean every 120 frames. 0 = off. */
+void rt_set_gpu_profile(int on);
 /* 2: sky and bounce rays at a quarter of the pixels, filled in along surfaces; 1: every pixel */
 void rt_set_gi_res(int res);
 void rt_set_clouds(float strength, float size, float speed);   /* moss: cloud shadows (strength 0 = off) */
+void rt_set_glasses_fix(int on);   /* worms' glasses and eye whites: a soft varnish instead of a mirror */
 void rt_set_hold(int on);   /* hold_drift: the cloud shadows stop where they are (for comparisons) */
 /* Trace what the sea mirrors, for the water shader; strength scales how reflective it is. */
 void rt_set_reflections(int on, float strength);
@@ -165,7 +174,9 @@ int rt_dump_textures(const char *prefix);
    the same hash). Returns 1 and fills out[0] = height and out[1] = blade density, both
    relative to the settings, if it does. */
 int rt_shell(u32 tex, float *out);   /* 0 = no shells, 1 = grass/moss, 2 = moss on rock tops */
-void rt_set_moss_rock(float strength);   /* moss: moss on rock tops (0 = off) */
+int rt_tex_see_through(u32 tex);     /* moss: shell_skip_alpha = 2: 1 = the texture has see-through parts */
+void rt_set_moss_rock(float strength);
+void rt_set_decor(float flowers, float mushrooms, float seashells, float vines);   /* moss decor (0 = off) */   /* moss: moss on rock tops (0 = off) */
 /* Characters (wumrt_characters.ini, same hash): what a texture is on the worms. 0 = nothing,
    1 = skin, 2 = skin whose texture also holds the eyes, 3 = an eye. */
 int rt_char_kind(u32 tex);
@@ -188,6 +199,12 @@ void rt_set_characters(int on, float depth, float contact, float reach);
    band as green light); reach = band width beyond the foot (world units); bleed = colour;
    skirt = height of the darker foot; far = only props this close to the camera. */
 void rt_set_props(float strength, float reach, float bleed, float skirt, float far_dist);
+/* B4 mat_look (smoke stream): wood, metal and stone (wumrt_looks.ini; METAL 1 textures are metal,
+   terrain rock is stone) answer the sun like film materials: wood a soft warm sheen along the
+   grain, metal a tighter highlight and a little sky tint, stone a broad soft highlight on faces
+   that look up. strength 0 = off (< 0: debug, the kinds painted orange / cyan / violet); the
+   other three scale each kind. Needs specular = 1. */
+void rt_set_matlook(float strength, float wood, float metal, float stone);
 /* Foliage (wumrt_characters.ini kind 4): trace light through leaves turned away from the sun. */
 void rt_set_foliage(int on, float depth);
 /* Scattered stones and tufts (scatter.c): on/off, how many and how big, relative. */

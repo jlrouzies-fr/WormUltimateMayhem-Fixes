@@ -22,6 +22,7 @@
 #include "wumrt_api.h"
 #include "fx.h"
 #include "atmos.h"
+#include "life.h"
 #include "motion.h"
 #include "post.h"
 
@@ -1030,6 +1031,7 @@ static int smooth_on = 1;           /* correct the traced light for smooth-shade
 /* Characters (wumrt_characters.ini): strengths of the light wrap, the rim light, the light
    through thin parts and the catchlights in the eyes; 0 = off. */
 static float char_wrap, char_rim, char_trans, char_catch;
+static float hair_sheen;                /* hair_sheen: an anisotropic band of sun and sky on hair (wumrt_characters.ini "hair") */
 static float leaf_glow, leaf_wrap;      /* foliage (kind 4): light through leaves, soft wrap */
 static float sky_style, sky_clouds = 0.5f, sky_sun = 1.0f;   /* matte-painting sky (0 = off), cloud amount, sun disc */
 static float sky_sun_col[3] = { 1.0f, 0.9f, 0.75f };          /* the sun's colour, last given to the terrain */
@@ -1148,6 +1150,65 @@ static void note_face(const struct rt_draw *d, const float *model)
     }
 }
 
+/* tex_probe = 1: which textures are drawn over one point of the screen (tex_probe_x / _y, 0..1
+   from the top left), to find what a worm's face or glasses are made of. Every lit textured draw
+   of the main view whose screen box covers the point is noted; once a second the list goes to
+   wumrt.log, smallest box first (the most specific), with its kind (wumrt_characters.ini: 0 not
+   listed, 1 skin, 2 face, 3 eye, 4 foliage, 5 accessory, 6 hair). Off by default. */
+static int tex_probe_on;
+static float tex_probe_x = 0.5f, tex_probe_y = 0.5f;
+struct probe_hit { u32 hash; int kind; float area, depth; };
+static struct probe_hit probe_hit[16];
+static int n_probe;
+static DWORD probe_logged;
+
+static void probe_draw(const struct rt_draw *d, const float *model, const float *v, const float *p, u32 tex)
+{
+    float lo[3], hi[3], x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f, z = 1e9f, px, py, area;
+    int c, i, k;
+    u32 h;
+    if (!rt_draw_bounds(d, model, lo, hi)) return;
+    for (c = 0; c < 8; c++) {
+        float w[3], e[4], clip[4];
+        w[0] = c & 1 ? hi[0] : lo[0]; w[1] = c & 2 ? hi[1] : lo[1]; w[2] = c & 4 ? hi[2] : lo[2];
+        for (i = 0; i < 4; i++) e[i] = w[0] * v[i] + w[1] * v[4 + i] + w[2] * v[8 + i] + v[12 + i];
+        for (i = 0; i < 4; i++) { clip[i] = 0; for (k = 0; k < 4; k++) clip[i] += e[k] * p[k * 4 + i]; }
+        if (clip[3] <= 1e-3f) return;           /* partly behind the camera: skip */
+        px = clip[0] / clip[3]; py = clip[1] / clip[3];
+        if (px < x0) x0 = px; if (px > x1) x1 = px;
+        if (py < y0) y0 = py; if (py > y1) y1 = py;
+        if (clip[3] < z) z = clip[3];
+    }
+    px = 2.0f * tex_probe_x - 1.0f; py = 1.0f - 2.0f * tex_probe_y;
+    if (px < x0 || px > x1 || py < y0 || py > y1) return;
+    area = (x1 - x0) * (y1 - y0) * 0.25f;       /* share of the screen */
+    h = rt_terrain_hash(tex);
+    for (i = 0; i < n_probe; i++)
+        if (probe_hit[i].hash == h) { if (area < probe_hit[i].area) probe_hit[i].area = area; return; }
+    if (n_probe < 16) {
+        probe_hit[n_probe].hash = h; probe_hit[n_probe].kind = rt_char_kind(tex);
+        probe_hit[n_probe].area = area; probe_hit[n_probe].depth = z; n_probe++;
+    }
+}
+
+static void probe_log(void)
+{
+    char buf[700];
+    int len = 0, i, j;
+    if (!tex_probe_on || GetTickCount() - probe_logged < 1000) return;
+    probe_logged = GetTickCount();
+    for (i = 1; i < n_probe; i++)                /* smallest box first */
+        for (j = i; j > 0 && probe_hit[j].area < probe_hit[j - 1].area; j--) {
+            struct probe_hit t = probe_hit[j]; probe_hit[j] = probe_hit[j - 1]; probe_hit[j - 1] = t;
+        }
+    buf[0] = 0;
+    for (i = 0; i < n_probe && len < (int)sizeof buf - 60; i++)
+        len += _snprintf(buf + len, sizeof buf - len, " %08x kind %d box %.4f dist %.1f;", probe_hit[i].hash,
+                         probe_hit[i].kind, probe_hit[i].area, probe_hit[i].depth);
+    logmsg("tex_probe (%.3f %.3f): %d draws:%s", tex_probe_x, tex_probe_y, n_probe, buf);
+    n_probe = 0;
+}
+
 /* Texture ids get reused: tell the tracer when one is deleted or given a new image. */
 static void (APIENTRY *real_glDeleteTextures)(GLsizei, const GLuint *);
 static void (APIENTRY *real_glTexImage2D)(GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void *);
@@ -1238,7 +1299,7 @@ static float relief_depth, relief_shadow = 6.0f;     /* parallax relief: depth s
    strength 0 = off (negative = debug view), radius = lip size in world units */
 static float edges_strength, edges_radius = 8.0f;
 static struct rt_draw scat_draw;          /* the last sun-lit terrain draw, for draw_scatter */
-static int scat_ok, scatter_on;
+static int scat_ok, scatter_on, decor_on;
 static float shell_ground[4];             /* rtShell of the game's own grass draw (see draw_shells) */
 
 /* Called before every draw. Shadow-pass draws are handed to the tracer as casters.
@@ -1490,15 +1551,18 @@ static void before_draw(u32 kind, GLenum mode, u32 first, u32 count, GLenum ityp
             /* rtChar = (what this draw is on the worms: 0 nothing, 1 skin, 2 skin holding the eyes,
                3 an eye; light wrap; rim light; light through thin parts), rtChar2 = (catchlight
                strength, the world's up direction in eye space = row 1 of the view matrix). */
-            int kind = (char_wrap > 0 || char_rim > 0 || char_trans > 0 || char_catch > 0 || leaf_glow != 0 || leaf_wrap > 0)
+            int kind = (char_wrap > 0 || char_rim > 0 || char_trans > 0 || char_catch > 0 || leaf_glow != 0 || leaf_wrap > 0 || hair_sheen > 0)
                        ? rt_char_kind(fp->tex0) : 0;
             /* foliage: (4, wrap, 0, light through the leaf) */
             if (kind == 4)
                 real_cgGLSetParameter4f(fp->p_rt_char, leaf_glow != 0 || leaf_wrap > 0 ? 4.0f : 0.0f, leaf_wrap, 0.0f, leaf_glow);
+            else if (kind == 6)         /* hair: an accessory, w = hair_sheen (0 = as an accessory) */
+                real_cgGLSetParameter4f(fp->p_rt_char, 6.0f, char_wrap, char_rim, hair_sheen);
             else
                 real_cgGLSetParameter4f(fp->p_rt_char, (float)kind, char_wrap, char_rim, char_trans);
             if (kind == 2 && (vp->have & 1)) note_face(&d, vp->model);
             if ((kind == 1 || kind == 2) && (vp->have & 1)) note_char(&d, vp->model);
+            if (tex_probe_on && (vp->have & 7) == 7 && fp->tex0) { probe_draw(&d, vp->model, vp->view, vp->proj, fp->tex0); probe_log(); }
             if (fp->p_rt_char2) real_cgGLSetParameter4f(fp->p_rt_char2, char_catch, vp->view[4], vp->view[5], vp->view[6]);
         }
         if ((vp->have & 1) && post_wants_worms()) {          /* depth of field: focus on the worm */
@@ -1576,7 +1640,15 @@ static float grass_wind;                 /* wind sway of shells and border tufts
 static float blade_glow, blade_tip;      /* backlit blades (characters stream): glow, tip highlight */
 static float grass_patches;              /* painted colour patches over the grass (0 = none) */
 static float moss_rock_on;               /* moss: moss on rock tops, strength (0 = off) */
-static int shell_skip_alpha;             /* moss: 1 = no shell layers on alpha-tested or blended terrain draws (foliage cards) */
+static float shell_calm;                 /* moss: blades under about this many pixels are calmed (0 = off) */
+static float shell_foot;                 /* moss: 1 = a blade pixel reads the traced light at its own foot */
+static int shell_skip_alpha;             /* moss: 1 = no shell layers on alpha-tested or blended terrain draws (foliage cards),
+                                            2 = only where the texture is see-through (opaque grounds keep them) */
+static int skip_alpha_draw(u32 tex)      /* moss: shell_skip_alpha says no shells or decor on this draw */
+{
+    if (!shell_skip_alpha || !(gs.alpha_test || gs.blend)) return 0;
+    return shell_skip_alpha != 2 || rt_tex_see_through(tex);
+}
 
 /* Seconds, for the wind: wrapped every 2000 pi seconds (about 1.7 hours) so the shaders' sines
    keep their precision. */
@@ -1609,7 +1681,7 @@ static void draw_shells(u32 kind, GLenum mode, u32 first, u32 start, u32 end, u3
     LARGE_INTEGER t0, t1, freq;
     if (!vp || !fp || !vp->landscape || !vp->p_rt_shell || !fp->p_rt_shell) return;
     if (post_wants_terrain()) post_note_terrain(rt_terrain_hash(fp->tex0));   /* grade.c: which level */
-    if (n <= 0 || (shell_skip_alpha && (gs.alpha_test || gs.blend)) || !(smode = rt_shell(fp->tex0, sh))) {
+    if (n <= 0 || skip_alpha_draw(fp->tex0) || !(smode = rt_shell(fp->tex0, sh))) {
         if (fp->shell_on) {
             real_cgGLSetParameter4f(fp->p_rt_shell, 0, 0, 0, 0);
             update(fp->h);
@@ -1627,7 +1699,7 @@ static void draw_shells(u32 kind, GLenum mode, u32 first, u32 start, u32 end, u3
         if (smode == 2) real_cgGLSetParameter4f(fp->p_rt_wind, wind_time(), 0, 0, moss_rock_on);   /* moss: no sway, no patches */
         else real_cgGLSetParameter4f(fp->p_rt_wind, wind_time(), grass_wind, grass_patches, 0);
     }
-    if (fp->p_rt_blade) real_cgGLSetParameter4f(fp->p_rt_blade, smode == 2 ? 0 : blade_glow, blade_tip, 0, 0);
+    if (fp->p_rt_blade) real_cgGLSetParameter4f(fp->p_rt_blade, smode == 2 ? 0 : blade_glow, blade_tip, shell_foot, shell_calm);
     for (i = n; i >= 1; i--) {
         float t = (float)i / (float)n;
         real_cgGLSetParameter4f(vp->p_rt_shell, t * shell_height * sh[0], 0, 0, 0);
@@ -1661,7 +1733,8 @@ static void draw_scatter(void)
     int shell = 0;
     if (!scat_ok) return;
     scat_ok = 0;
-    if (!scatter_on || !vp || !fp || !vp->landscape || !vp->p_rt_shell || !fp->p_rt_shell) return;
+    if ((!scatter_on && !decor_on) || !vp || !fp || !vp->landscape || !vp->p_rt_shell || !fp->p_rt_shell) return;
+    if (skip_alpha_draw(fp->tex0)) return;   /* moss: no stones or decor on the game's foliage cards */
     if (fp->shell_on) { real_cgGLSetParameter4f(fp->p_rt_shell, 0, 0, 0, 0); update(fp->h); shell = 1; }
     /* the vertex program sways the tufts' tips (see patch_shaders.py) and keeps their alpha at 1 */
     real_cgGLSetParameter4f(vp->p_rt_shell, 0, wind_time(), grass_wind, 1);
@@ -1682,17 +1755,30 @@ static void draw_scatter(void)
  * every draw from that point on is skipped except those into framebuffer 0, which leaves the
  * scene alone on screen and in screenshots. hide_hud = 2 does the same and logs the frame's
  * draws after the shadow pass once (to check the split). Default 0. Immediate-mode
- * (glBegin) draws are never skipped. */
+ * (glBegin) draws are never skipped.
+ * The split is per framebuffer: only the framebuffer whose sun-lit draws came just before the
+ * first fixed-function draw is cut (hud_fbo), so a picture-in-picture view or a loading frame
+ * drawn first into another framebuffer cannot make the whole main view vanish (the frames came
+ * out black after a level load, a kit swap or a pause). And if a frame kept almost no sun-lit
+ * draws before its split, the next frame skips nothing (HUD on screen, but never black). */
 static int hide_hud, hud_logged, draw_index, lit_seen, hud_part;
+static GLuint lit_fbo, hud_fbo;
+static int lit_run, hud_lit, lit_skipped, hud_suspect, hud_suspect_logged;   /* sun-lit draws: in the current framebuffer, before the split, after it */
 
 static int hud_skip(int kind, GLsizei count)
 {
     struct prog *vp = (cur_vp >= 0 && vp_on) ? &progs[cur_vp] : NULL;
     int skip;
     if (!hide_hud) return 0;
-    if (vp && vp->sun_lit) lit_seen = 1;
-    if (!vp && lit_seen && draw_fbo != 0) hud_part = 1;
-    skip = hud_part && draw_fbo != 0;
+    if (vp && vp->sun_lit) {
+        if (draw_fbo != lit_fbo) lit_run = 0;
+        lit_seen = 1; lit_fbo = draw_fbo; lit_run++;
+        if (hud_part && draw_fbo == hud_fbo) lit_skipped++;
+    }
+    if (!vp && lit_seen && draw_fbo != 0 && draw_fbo == lit_fbo && !(hud_part && hud_fbo == draw_fbo)) {
+        hud_part = 1; hud_fbo = draw_fbo; hud_lit = lit_run; lit_skipped = 0;
+    }
+    skip = !hud_suspect && hud_part && draw_fbo == hud_fbo;
     if (hide_hud == 2 && !hud_logged && draw_index < 6000 && !(vp && vp->caster))
         logmsg("hud log: draw %d kind %d n %d fbo %u vp %s -> %s", draw_index, kind, (int)count, draw_fbo,
                vp ? vp->entry : "-", skip ? "skipped" : "kept");
@@ -1865,8 +1951,16 @@ static void on_frame_end(HDC hdc)
         logmsg("hide_hud: %d draws this frame", draw_index);
         hud_logged = 1;
     }
+    /* hide_hud: a frame whose split came before (almost) any sun-lit draw would be black; show the
+       HUD on the next frame instead (see hud_skip). */
+    if (hide_hud && hud_part && (hud_lit < 8 || lit_skipped > hud_lit)) {
+        if (!hud_suspect && hud_suspect_logged++ < 5)
+            logmsg("hide_hud: split after %d sun-lit draws, %d more came after it; next frame keeps the HUD", hud_lit, lit_skipped);
+        hud_suspect = 1;
+    } else hud_suspect = 0;
     draw_index = 0;
     lit_seen = hud_part = 0;
+    lit_run = hud_lit = lit_skipped = 0; lit_fbo = hud_fbo = 0;
     if (!game_hwnd) {
         game_hwnd = WindowFromDC(hdc);
         ctl->hwnd = (u32)game_hwnd;
@@ -1890,7 +1984,7 @@ static void on_frame_end(HDC hdc)
         memcpy(path, ctl->path, sizeof path);
         path[sizeof path - 1] = 0;
         if (ctl->cmd == CMD_SCREENSHOT && strstr(path, "%03d") && !strchr(strstr(path, "%03d") + 1, '%') &&
-            ctl->arg[0] >= 2 && ctl->arg[0] <= 900) {
+            ctl->arg[0] >= 2 && ctl->arg[0] <= 300) {
             /* burst: arg[0] consecutive frames into path (with %03d for the frame number) */
             char p[300];
             memcpy(burst_path, path, sizeof burst_path);
@@ -1917,6 +2011,7 @@ static void on_frame_end(HDC hdc)
             rt_reload_materials();
             post_reload();
             atmos_forget();
+            life_forget();
             motion_forget();
             ctl->result = 0;
             ctl->ack_seq = ctl->cmd_seq;
@@ -1967,6 +2062,7 @@ static void on_frame_end(HDC hdc)
     shell_draws = shell_verts = 0;
     fx_frame_end();
     atmos_frame_end();
+    life_frame_end();
     motion_frame_end();
     post_frame_end();
     round_frame_end();
@@ -2068,6 +2164,7 @@ static int sandbox_mode;            /* from the loader */
 static FILETIME settings_time;
 static int settings_started, rt_wanted;
 
+static int ini_sun_probe_n;          /* textures: sun_probe_n, applied and reset at each read */
 static void read_settings(void)
 {
     FILE *f = fopen("wumrt.ini", "r");
@@ -2075,21 +2172,26 @@ static void read_settings(void)
     char line[128], name[32];
     float v, radius = 1.0f, scale = 1.0f, sky_reach = 80.0f, sky_strength = 0.7f, bounce = 0.0f, max_mp = 4.0f, accum = 0.95f;
     float gi_sky = 1.0f, gi_bounce = 0.7f, gi_tint = 0.5f, refl_strength = 1.0f;
-    int gi = 0, refl = 0, denoise = 3, spec = 0, gi_rate = 1, primary = 0, gi_res = 1;
+    int gi = 0, refl = 0, denoise = 3, spec = 0, gi_rate = 1, primary = 0, gi_res = 1, sun_probes = 0, gpu_profile = 0;
     char word[16];
     float cl_strength = 0, cl_scale = 160.0f, cl_speed = 6.0f;      /* moss: cloud shadows */
     int hold = 0;                                                   /* hold_drift */
+    int gfix = 0;                                                   /* glasses_fix */
+    int probe = 0; float probe_x = 0.5f, probe_y = 0.5f;            /* tex_probe */
+    float hsheen = 0;                                               /* hair_sheen */
     float gi_far = 0.0f;
     float spec_strength = 1.0f, bump = 0.0f, clearcoat = 0.0f;
     int smooth = 1, shells = 0, ftimer = 0, hud = 0;
     float wstyle = 0, sh5[5] = { 0, 0, 0, 0, 0 };
     float sh_height = 3.5f, sh_density = 0.3f, sh_width = 0.45f;
     int sh_shadow = 0;
-    float gr_wind = 0, gr_patches = 0, mr = 0, sh_skip = 0;
+    float gr_wind = 0, gr_patches = 0, mr = 0, sh_foot = 0, sh_calm = 0, sh_skip = 0;
     int scatter = 0;
     float sc_density = 1.0f, sc_size = 1.0f;
+    float dc_flowers = 0, dc_mushrooms = 0, dc_shells = 0, dc_vines = 0;     /* moss decor */
     float sk_wrap = 0, sk_trans = 0, sk_depth = 4.0f, sk_rim = 0, sk_catch = 0, sk_contact = 0, sk_reach = 20.0f;
     float pc_s = 0, pc_reach = 6.0f, pc_bleed = 0.5f, pc_skirt = 4.0f, pc_far = 400.0f;    /* B4 prop_contact */
+    float ml_s = 0, ml_wood = 1, ml_metal = 1, ml_stone = 1;                                /* B4 mat_look */
     float lf_glow = 0, lf_wrap = 0, lf_depth = 40.0f;
     float sy_style = 0, sy_clouds = 0.5f, sy_sun = 1.0f;
     float rl_depth = 0.0f, rl_shadow = 6.0f;
@@ -2098,6 +2200,7 @@ static void read_settings(void)
     if (!f) return;
     fx_setting(NULL, 0);
     atmos_setting(NULL, 0);
+    life_setting(NULL, 0);
     motion_setting(NULL, 0);
     post_settings_begin();
     smoke_settings_begin();
@@ -2107,7 +2210,13 @@ static void read_settings(void)
         if (sscanf(line, " primary = %15[a-z]", word) == 1) { primary = !strcmp(word, "depth"); continue; }
         if (sscanf(line, " %31[A-Za-z_] = %f", name, &v) != 2) continue;
         if (!strcmp(name, "hold_drift")) hold = v != 0;     /* (post.c reads it too) */
+        if (!strcmp(name, "glasses_fix")) { gfix = v != 0; continue; }
+        if (!strcmp(name, "tex_probe")) { probe = v != 0; continue; }
+        if (!strcmp(name, "tex_probe_x")) { probe_x = v; continue; }
+        if (!strcmp(name, "tex_probe_y")) { probe_y = v; continue; }
+        if (!strcmp(name, "hair_sheen")) { hsheen = v < 0 ? 0 : v > 3 ? 3 : v; continue; }
         if (post_setting(name, v)) continue;
+        if (life_setting(name, v)) continue;
         if (!strcmp(name, "rt")) on = v != 0;
         else if (!strncmp(name, "fx", 2)) fx_setting(name, v);
         else if (!strncmp(name, "atmos", 5)) atmos_setting(name, v);
@@ -2128,6 +2237,9 @@ static void read_settings(void)
         else if (!strcmp(name, "gi_bounce")) gi_bounce = v;
         else if (!strcmp(name, "gi_tint")) gi_tint = v;
         else if (!strcmp(name, "gi_rate")) gi_rate = (int)v;
+        else if (!strcmp(name, "sun_probe_n")) ini_sun_probe_n = (int)v;
+        else if (!strcmp(name, "sun_probes")) sun_probes = (int)v;
+        else if (!strcmp(name, "gpu_profile")) gpu_profile = (int)v;
         else if (!strcmp(name, "gi_res")) gi_res = (int)v;
         else if (!strcmp(name, "primary")) primary = v != 0;
         else if (!strcmp(name, "cloud_shadows")) cl_strength = v;
@@ -2152,6 +2264,8 @@ static void read_settings(void)
         else if (!strcmp(name, "blade_tip")) blade_tip = v;
         else if (!strcmp(name, "grass_patches")) gr_patches = v;
         else if (!strcmp(name, "moss_rock")) mr = v;
+        else if (!strcmp(name, "shell_foot")) sh_foot = v;
+        else if (!strcmp(name, "shell_calm")) sh_calm = v;
         else if (!strcmp(name, "shell_skip_alpha")) sh_skip = v;
         else if (!strcmp(name, "frame_timer")) ftimer = v != 0;
         else if (!strcmp(name, "hide_hud")) hud = (int)v;
@@ -2164,6 +2278,10 @@ static void read_settings(void)
         else if (!strcmp(name, "scatter")) scatter = v != 0;
         else if (!strcmp(name, "scatter_density")) sc_density = v;
         else if (!strcmp(name, "scatter_size")) sc_size = v;
+        else if (!strcmp(name, "flowers")) dc_flowers = v;
+        else if (!strcmp(name, "mushrooms")) dc_mushrooms = v;
+        else if (!strcmp(name, "seashells")) dc_shells = v;
+        else if (!strcmp(name, "vines")) dc_vines = v;
         else if (!strcmp(name, "skin_wrap")) sk_wrap = v;
         else if (!strcmp(name, "skin_translucency")) sk_trans = v;
         else if (!strcmp(name, "skin_depth")) sk_depth = v;
@@ -2179,6 +2297,10 @@ static void read_settings(void)
         else if (!strcmp(name, "prop_contact_bleed")) pc_bleed = v;
         else if (!strcmp(name, "prop_contact_skirt")) pc_skirt = v;
         else if (!strcmp(name, "prop_contact_far")) pc_far = v;
+        else if (!strcmp(name, "mat_look")) ml_s = v;
+        else if (!strcmp(name, "mat_look_wood")) ml_wood = v;
+        else if (!strcmp(name, "mat_look_metal")) ml_metal = v;
+        else if (!strcmp(name, "mat_look_stone")) ml_stone = v;
         else if (!strcmp(name, "sky_style")) sy_style = v;
         else if (!strcmp(name, "sky_clouds")) sy_clouds = v;
         else if (!strcmp(name, "sky_sun")) sy_sun = v;
@@ -2203,11 +2325,18 @@ static void read_settings(void)
     rt_set_accumulate(accum);
     rt_set_gi(gi, gi_sky, gi_bounce, gi_tint);
     rt_set_gi_rate(gi_rate, gi_far);
+    rt_set_sun_probe_n(ini_sun_probe_n);
+    ini_sun_probe_n = 0;
+    rt_set_sun_probes(sun_probes);
+    rt_set_gpu_profile(gpu_profile);
     rt_set_gi_res(gi_res);
     rt_set_primary(primary);
     rt_set_clouds(cl_strength, cl_scale, cl_speed);
     rt_set_hold(hold);
     hold_drift = hold;
+    rt_set_glasses_fix(gfix);
+    tex_probe_on = probe; tex_probe_x = probe_x; tex_probe_y = probe_y;
+    hair_sheen = hsheen;
     rt_set_reflections(refl, refl_strength);
     rt_set_denoise(denoise);
     rt_set_specular(spec, spec_strength);
@@ -2222,7 +2351,9 @@ static void read_settings(void)
     grass_wind = gr_wind;
     grass_patches = gr_patches;
     moss_rock_on = mr;
-    shell_skip_alpha = sh_skip != 0;
+    shell_foot = sh_foot;
+    shell_calm = sh_calm < 0 ? 0 : sh_calm;
+    shell_skip_alpha = (int)sh_skip;
     rt_set_moss_rock(mr);
     frame_timer_on = ftimer;
     if (hud != hide_hud) hud_logged = 0;
@@ -2233,11 +2364,14 @@ static void read_settings(void)
     relief_depth = rl_depth;
     relief_shadow = rl_shadow;
     rt_set_scatter(scatter, sc_density, sc_size);
+    rt_set_decor(dc_flowers, dc_mushrooms, dc_shells, dc_vines);
+    decor_on = dc_flowers > 0 || dc_mushrooms > 0 || dc_shells > 0 || dc_vines > 0;
     rt_set_smooth(smooth);
     rt_set_textures(tex_compress, tex_max);
     char_wrap = sk_wrap; char_trans = sk_trans; char_rim = sk_rim; char_catch = sk_catch;
     rt_set_characters(sk_wrap > 0 || sk_trans > 0, sk_depth, sk_contact, sk_reach);
     rt_set_props(pc_s, pc_reach, pc_bleed, pc_skirt, pc_far);
+    rt_set_matlook(ml_s, ml_wood, ml_metal, ml_stone);
     leaf_glow = lf_glow; leaf_wrap = lf_wrap;
     sky_style = sy_style < 0 ? 0 : sy_style > 1 ? 1 : sy_style;
     sky_clouds = sy_clouds < 0 ? 0 : sy_clouds > 1 ? 1 : sy_clouds;

@@ -3,7 +3,7 @@ Talk to the wumrt harness inside the running sandbox game.
 
     python rt.py status
     python rt.py shot OUT.png              screenshot of the next presented frame
-    python rt.py burst N PREFIX            N consecutive presented frames: PREFIX_000.png ... (N 2..900)
+    python rt.py burst N PREFIX            N consecutive presented frames: PREFIX_000.png ... (N 2..300)
     python rt.py key NAME [MS]             hold a key for MS milliseconds (default 120)
     python rt.py keys NAME,NAME,... [GAP]  press keys one after another, GAP ms apart (default 400)
     python rt.py capture OUT.bin           dump every draw call of the next frame
@@ -468,9 +468,12 @@ def main():
         print(f"{a[1]}: {w}x{h}, frame {c.frame}")
     elif a[0] == "burst":                       # burst N PREFIX: N consecutive presented frames
         n, prefix = int(a[1]), a[2]
+        if not 2 <= n <= 300:
+            sys.exit("burst: N must be 2..300")
         raw = f"{prefix}_%03d.raw"
+        Path(prefix).parent.mkdir(parents=True, exist_ok=True)
         c.arg[0] = n
-        command(c, 1, raw, timeout=n / 5 + 30)
+        command(c, 1, raw, timeout=n / 2 + 60)
         c.arg[0] = 0
         for i in range(n):
             r = Path(raw % i)
