@@ -552,6 +552,7 @@ static u32 sc_edge_count(const float *a, const float *b)
 /* Makes the objects of one draw. */
 
 /* ---- moss decor: flowers, mushrooms, sea shells, vines (all in their own vertex colours) ---- */
+static float sc_isize;     /* moss decor_min_px: size (world units) of the decor item being made, in t[2] - 1 */
 static u32 sc_fvert(const float *p, const float *n, const float *uv, const float *rgb)
 {
     u32 vi = sc_add_vert();
@@ -561,7 +562,7 @@ static u32 sc_fvert(const float *p, const float *n, const float *uv, const float
     v = &sc_v[vi];
     for (j = 0; j < 3; j++) { v->p[j] = p[j]; v->n[j] = n[j]; }
     sc_norm(v->n);
-    v->t[0] = uv[0]; v->t[1] = uv[1]; v->t[2] = 1.0f;
+    v->t[0] = uv[0]; v->t[1] = uv[1]; v->t[2] = 1.0f + sc_isize;
     sc_colour(v->c, rgb, 1.0f);
     return vi;
 }
@@ -596,7 +597,7 @@ static void sc_fblob(const struct sc_tri *T, const float *c, const float *uv, co
         int j;
         for (j = 0; j < 3; j++) col[j] = rgb[j] * jit;
         sc_colour(sc_v[k].c, col, 1.0f);
-        sc_v[k].t[2] = 1.0f;
+        sc_v[k].t[2] = 1.0f + sc_isize;
     }
 }
 
@@ -615,6 +616,7 @@ static void sc_flower(const float *foot, const float *up, const float *uv, u32 *
     float a0 = 6.2831853f * sc_rf(rs), lean[3];
     u32 top[11], bot[11];
     int k, j;
+    sc_isize = h > 2 * R ? h : 2 * R;
     sc_basis(up, t1, t2);
     for (j = 0; j < 3; j++) {
         lean[j] = up[j] + (t1[j] * (sc_rf(rs) - 0.5f) + t2[j] * (sc_rf(rs) - 0.5f)) * 0.35f;
@@ -653,6 +655,7 @@ static void sc_mushroom(const float *foot, const float *up, const float *uv, u32
     float a0 = 6.2831853f * sc_rf(rs);
     u32 lo[6], hi[6], rim[9], mid[9], apex, grim[9], gc;
     int k, j;
+    sc_isize = H + 0.62f * Rc > 2 * Rc ? H + 0.62f * Rc : 2 * Rc;
     for (j = 0; j < 3; j++) ax[j] = up[j] + 0.0f;
     sc_basis(ax, t1, t2);
     for (j = 0; j < 3; j++) { ax[j] = up[j] + (t1[j] * (sc_rf(rs) - 0.5f) + t2[j] * (sc_rf(rs) - 0.5f)) * 0.3f; }
@@ -711,6 +714,7 @@ static void sc_seashell(const float *foot, const float *n, const float *uv, u32 
     const float *pc = sc_shellc[sc_rand(rs) % 4];
     float lite[3], dark[3];
     int k, j;
+    sc_isize = 2 * R;
     for (j = 0; j < 3; j++) { lite[j] = pc[j]; dark[j] = pc[j] * 0.82f; }
     sc_basis(n, t1, t2);
     for (j = 0; j < 3; j++) { dir[j] = t1[j] * cosf(a0) + t2[j] * sinf(a0); side[j] = -t1[j] * sinf(a0) + t2[j] * cosf(a0); }
@@ -824,6 +828,7 @@ static void sc_decor(struct sc_set *s, const struct sc_tri *T, const float *up, 
                     float along = sc_rf(rs) * 6.283f;
                     const float *lc = sc_leaf[sc_rand(rs) % 4];
                     if ((float)segs * 1.5f * sz > drop) segs = (u32)(drop / (1.5f * sz));
+                    sc_isize = (0.6f + 1.5f * (float)segs) * sz;
                     for (m = 0; m < segs; m++) {
                         float cpos[3], r = sz * (1.6f - 0.1f * (float)m) * (0.85f + 0.3f * sc_rf(rs)), lcol[3];
                         for (j = 0; j < 3; j++) {
@@ -842,6 +847,7 @@ static void sc_decor(struct sc_set *s, const struct sc_tri *T, const float *up, 
                     /* moss drips: chunky green spikes hanging down */
                     u32 m, cnt = 2 + sc_rand(rs) % 3;
                     float mroot[3] = { 0.36f, 0.66f, 0.24f }, mtip[3] = { 0.3f, 0.58f, 0.22f };
+                    sc_isize = 4.0f * sz;
                     for (m = 0; m < cnt; m++) {
                         float b[3], d[3], L = sz * (2.0f + 3.0f * sc_rf(rs));
                         if (L > drop * 0.8f) L = drop * 0.8f;

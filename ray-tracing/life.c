@@ -429,7 +429,7 @@ void life_apply(GLuint scene, u32 w, u32 h, int rgba8)
                 { GLint lc = G.GetUniformLocation(p4, "uMaskTex"); if (lc >= 0) G.Uniform1i(lc, LF_UNIT); }
                 set4(p4, "uMask", (float)mw, (float)mh, 0, 0);
                 set3(p4, "uEye", eye); set3(p4, "uBase", base); set3(p4, "uDx", dx); set3(p4, "uDy", dy);
-                set4(p4, "uPickAt", 0.27f, 0.36f, 0, 0);
+                set4(p4, "uPickAt", 0.2f, 0.32f, 0, 0);
                 G.BindImageTexture(3, X.pick, 0, GL_FALSE, 0, 0x88B9 /* WRITE_ONLY */, 0x8814);
                 G.DispatchCompute(1, 1, 1);
                 G.MemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | 0x100 /* TEXTURE_UPDATE */);
@@ -553,6 +553,15 @@ void life_apply(GLuint scene, u32 w, u32 h, int rgba8)
     X.q_pending[X.q_next] = 1;
     X.q_next = (X.q_next + 1) & 3;
     X.runs++;
+}
+
+void life_new_match(void)
+{
+    int i, n = 0;
+    for (i = 0; i < MAX_SCORCH; i++) { n += scorch[i].used; scorch[i].used = 0; }
+    test_slot = -1;
+    test_replace = 1;
+    if (n) rt_log("life: new match: %d scorch marks cleared", n);
 }
 
 void life_frame_end(void)

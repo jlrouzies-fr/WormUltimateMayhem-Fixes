@@ -201,10 +201,12 @@ moss_rock = 0         # short moss cushions on up-facing rock (0 = off)
 shell_foot = 0        # 1 = a blade takes the traced light at its own foot (meant to stop shadows flickering on the grass)
 shell_skip_alpha = 0  # 1 = no shell layers on alpha-tested or blended terrain draws (stops a square of blades on foliage cards; main's ini sets 1); 2 = only where the texture is see-through, so an opaque ground drawn with alpha on keeps its grass (This Game Does Dragon)
 shell_calm = 0        # N: far blades (under about N pixels a cell) fade to an even tone, no specks or tip glints (0 = off, try 10)
+shell_smooth = 0      # 1 = grass blades close to the camera without stair-steps and rings (clean slices close up, smooth shading up the blade)
 flowers = 0           # sparse chunky flower clusters on grass (density, 0 = off)
 mushrooms = 0         # sparse mushroom clusters on grass
 seashells = 0         # a few sea shells on sand
 vines = 0             # vines and moss drips hanging from cliff tops
+decor_min_px = 0      # N: decor items under about N pixels on screen are not drawn, and fade into the ground's colour up to 2N (no far white/cream specks, no popping; 0 = off, try 6)
 cloud_shadows = 0     # soft drifting cloud shadows, strength 0..1 (0 = off)
 cloud_scale = 160     # size of a cloud, world units
 cloud_speed = 6       # drift, world units a second
@@ -216,6 +218,7 @@ skin_depth = 4  # world units of worm that let 1/e of that light through (a worm
 rim_light = 1   # worms: soft rim of sky or back light along their outline (0 = off, the default)
 catchlights = 1 # worms: the glint painted in their pupils shown at full brightness (0 = off, the default)
 glasses_fix = 0 # worms' glasses and eye whites (wumrt_characters.ini "glasses", listed as mirror glass / glossy plastic): 1 = an accessory with a soft varnish, so the face behind them stops mirroring the sky (0 = off, the default)
+skin_terminator = 0  # worms' skin: a broad warm-red band where it turns away from the sun, as film skin does (0 = off, the default; 1 = normal, up to 3)
 hair_sheen = 0  # worms' hair (wumrt_characters.ini "hair"): a broad anisotropic band of sun and sky and a stronger rim, so an afro reads as hair (0 = off, the default; 1 = normal, up to 3)
 contact_shadow = 2   # worms: soft dark patch where they touch the ground (0 = off, the default; 2 judged good; < 0 = debug view)
 contact_reach = 20   # how close, in world units
@@ -224,6 +227,10 @@ prop_contact_reach = 6   # band width beyond the foot (world units; wider for ta
 prop_contact_bleed = 0.5 # how much of the prop's colour the band takes
 prop_contact_skirt = 4   # height of the darker foot on the prop itself (at most 35% of its height)
 prop_contact_far = 400   # only props this close to the camera (24 nearest), fading out over the last quarter
+mat_look = 0         # B4: wood / metal / stone answer the sun like film materials (0 = off, the default; < 0 = kinds painted orange / cyan / violet)
+mat_look_wood = 1    # warm sheen along the grain
+mat_look_metal = 1   # tighter highlight + a rim of mirrored sky
+mat_look_stone = 1   # broad soft highlight on faces that look up
 foliage_glow = 0     # leaves and grass cut-outs glow warm green with the sun behind them (0 = off, the default; < 0 = debug view)
 foliage_wrap = 0     # soft light wrap on foliage (0 = off, the default)
 foliage_depth = 40   # world units of leafy mass that let 1/e of the light through
@@ -1632,14 +1639,13 @@ run, so how the band looks on real cuts is not verified yet.
 
 ## Shore
 
-Where the sea meets the land, five settings in `wumrt.ini`, each 0 (off) by default, strength
+Where the sea meets the land, four settings in `wumrt.ini`, each 0 (off) by default, strength
 0..1. They work on the game's own light blue sea (`water_style` stays 0) and only change the
 terrain (`Landscape.cg`, `RtShore` from `patch_shaders.py`):
 
 ```
-shore_wet = 0     # a band of wet, darker sand just above the sea, with a ragged top; reaches higher where waves run up
-shore_foam = 0    # a thin, broken foam line riding the waves up and down the beach, plus a faint line where the last wave reached
-shore_gloss = 0   # soft reflection on the wet band: sky light by Fresnel and a broad sun highlight
+shore_wet = 0     # a band of wet, darker ground just above the sea, with a ragged top; reaches higher where waves run up
+shore_foam = 0    # round chunky foam clumps on the waterline of beaches (shallow slopes only), none narrower than ~3.5 px
 shore_sheen = 0   # wet-look sheen on rock (steep terrain) near the waterline, following its bumps
 caustics = 0      # moving caustic light on the seabed under shallow water (fades out by about 22 units deep)
 ```
@@ -1647,12 +1653,15 @@ caustics = 0      # moving caustic light on the seabed under shallow water (fade
 How: at each traced terrain draw `wumrt.c` gives the shader three planes from the view matrix
 (`rtShoreX/Y/Z`), so that from the eye-space position it already has it gets the world x and z and
 the height above the sea plane (`rt_water_height()`, the height the tracer uses for the sea).
-`rtShore` = (time, wet, foam, gloss), `rtShore2` = (sheen, caustics, sea present). The waves are a
+`rtShore` = (time, wet, foam, unused), `rtShore2` = (sheen, caustics, sea present). The waves are a
 slow swash, about +-1.5 units, whose phase travels along the shore; the shapes are big soft value
 noise in world space (chunky, not fine). Caustics are a fixed four-step pattern, lit by the traced
 sun at the seabed, and only show where the game's see-through sea lets the seabed be seen. Rock is
-terrain steeper than about 50 degrees. A worm is about 15 units tall: the wet band reaches 3.5 to
-6 units above the sea.
+terrain steeper than about 50 degrees. A worm is about 15 units tall: the wet band reaches 1.5 to
+3.5 units above the sea (more where the waves run up). Foam: one clump per 6-unit cell, sized and
+placed along the ground from the waterline, on slopes under about 20-37 degrees; its size in screen
+pixels comes from the derivatives of the world position, and clumps under ~3.5 px fade out.
+`shore_gloss` was dropped on 2026-12-03 (no visible gain on Dragon, Apple Core or Grave Danger).
 
 ## Known limits
 
