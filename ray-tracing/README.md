@@ -101,7 +101,6 @@ real game exists but has not been tried on one.
 | `capfile.py`, `rtcpu.c`, `trace_capture.py`, `compare_mask.py` | Frame capture and the CPU reference tracer used to validate the GPU one |
 | `selftest.sh` | Smoke test: build, run the sandbox, check against the reference, look for errors |
 | `steps.py`, `noise.py`, `stability.py` | Work per pixel (BVH steps), noise of the sky term, and noise and flicker of the indirect light on a paused view; none depends on how busy the GPU is |
-| `steps2.py` | Work per pixel split by ray kind (camera, sun, sky, bounce, reflection, sea). Unlike `steps.py`, it keeps the trace's sun and distance intact while counting: `steps.py` writes its counts over them, which the temporal pass carries into the history, so its numbers are invalid whenever a feature reads last frame (`gi_rate`, `sun_probes`, `sun_refine`): on 2026-12-02 every surface pixel traced all its sky rays under it with `gi_rate = 2` on (textures) |
 | `relief.py` | Heights for the parallax relief, integrated from the installed normal maps into their alpha (`heights`, `clear`, `sheet`) |
 | `textures.py` | Dump a match's textures, make normal maps, upscale colours, import maps made by other tools; output goes to `wumrt_textures/` in the game folder |
 | `ai_maps.py`, `models/` | Run a texture model on the dumped textures (needs PyTorch and spandrel); `models/` holds PBRify_Remix's normal and roughness models (CC0, from github.com/Kim2091/PBRify_Remix) |
@@ -170,7 +169,6 @@ gi_tint = 0.5   # how much of the sky's own colour its light keeps (0 = the ambi
 gi_rate = 1     # 2 or 4: each block of 8x4 pixels traces sky rays every 2nd / 4th frame (see "Measured cost")
 gi_far = 0      # > 0: half the sky rays beyond this distance (world units)
 primary = trace # depth: the camera rays' hits from a raster pass of the same triangles (see "Camera hits from a raster pass")
-gi_res = 1      # 2: sky and bounce rays at a quarter of the pixels, filled in along surfaces (see "Indirect light at a quarter of the pixels")
 denoise = 3     # filter passes for the indirect light (1..5); each reaches twice as far as the last
 reflections = 1 # traced reflections in the sea (0 = the game's own water)
 reflection_strength = 1
@@ -198,23 +196,15 @@ shell_shadow = 0      # 1 = the blades shade each other and the ground from the 
 grass_wind = 0        # wind sway of the shells and the border tufts (0 = still, 1 = gentle)
 grass_patches = 0     # painted colour patches over the grass (0 = one flat green, 1 = full)
 moss_rock = 0         # short moss cushions on up-facing rock (0 = off)
-shell_foot = 0        # 1 = a blade takes the traced light at its own foot (meant to stop shadows flickering on the grass)
-shell_skip_alpha = 0  # 1 = no shell layers on alpha-tested or blended terrain draws (stops a square of blades on foliage cards; main's ini sets 1)
-flowers = 0           # sparse chunky flower clusters on grass (density, 0 = off)
-mushrooms = 0         # sparse mushroom clusters on grass
-seashells = 0         # a few sea shells on sand
-vines = 0             # vines and moss drips hanging from cliff tops
 cloud_shadows = 0     # soft drifting cloud shadows, strength 0..1 (0 = off)
 cloud_scale = 160     # size of a cloud, world units
 cloud_speed = 6       # drift, world units a second
-hold_drift = 0        # 1 = cloud shadows, wind and auto exposure stay as they are (for comparisons)
 frame_timer = 0 # 1 = log the GPU time per frame every 60 frames (timestamp queries)
 skin_wrap = 1   # worms: sunlight wraps past the shadow line, skin in shade stays warm (0 = off, the default)
 skin_translucency = 1 # worms: warm light through thin parts, traced (0 = off, the default; < 0 = debug view)
 skin_depth = 4  # world units of worm that let 1/e of that light through (a worm is about 10 across)
 rim_light = 1   # worms: soft rim of sky or back light along their outline (0 = off, the default)
 catchlights = 1 # worms: the glint painted in their pupils shown at full brightness (0 = off, the default)
-hair_sheen = 0  # worms' hair (wumrt_characters.ini "hair"): a broad anisotropic band of sun and sky and a stronger rim, so an afro reads as hair (0 = off, the default; 1 = normal, up to 3)
 contact_shadow = 2   # worms: soft dark patch where they touch the ground (0 = off, the default; 2 judged good; < 0 = debug view)
 contact_reach = 20   # how close, in world units
 foliage_glow = 0     # leaves and grass cut-outs glow warm green with the sun behind them (0 = off, the default; < 0 = debug view)
@@ -515,40 +505,6 @@ the CPU reference with `primary = depth`: hits disagree on 0.012-0.034% of pixel
 sun. Screenshots: `captures/primary_depth_view*.png` in main. Not measured above 480x270 (the
 saving should grow with the mask's pixel count, the raster pass with the triangle count).
 
-**Indirect light at a quarter of the pixels (`gi_res = 2`; 2026-12-01).** Sky and bounce
-rays (with their shadow rays) are traced on one of the four 2 x 2 parity grids per frame, in
-turn; sun shadows, reflections and everything else stay at every pixel. The trace dispatch
-lays its threads out so each workgroup, and so each warp, covers one grid: the three grids
-that skip are whole warps, so the time really drops (skipping 3 pixels of 4 inside a warp would
-not save anything). Those pixels write sky = -4 and their own contact-shadow factor (R16F
-`c->cs`); the tracer's sky output goes to `tmp[0]` (free until the temporal pass writes it)
-and a fill pass (`wumrt_gires.comp`) writes the sky image the temporal pass reads: each
-skipped pixel takes the traced grid pixels next to it (the next ring out if none fits),
-weighted by the distance from its tangent plane (tolerance 2% of the distance + 0.3, as the
-temporal pass's same-surface test), the normals (dot^8) and the distance; with none on its
-surface it takes the nearest in depth. Then every pixel's contact shadow is applied. With
-`gi_rate` the blocks that take turns are counted in thread space (still whole warps); a grid
-pixel that kept its history (-1) makes its skipped neighbours keep theirs too. Works with
-`primary = depth`. The temporal and filter passes are unchanged. Default 1.
-
-Measured on three paused Apple Core views at 480x270 (`gires_probe.sh`; tracer GPU time,
-1 / 2 alternated; noise and flicker of the indirect light from `stability.py`):
-
-| view | trace (GPU) `gi_res` 1 -> 2 | BVH steps per pixel, all but camera rays | spatial noise | flicker |
-|---|---|---|---|---|
-| rock and grass, `gi_rate = 2` | 4.59 -> 3.45 ms (first pair 7.52 / 4.43) | 209 -> 143 | 2.20 -> 1.69% | 0.36 -> 0.79% |
-| same, `gi_rate = 1` | 5.63, 5.36 -> 4.08, 3.81 ms; with `primary = depth` 3.29 ms | | | |
-| shore, `gi_rate = 2` | 4.28, 4.41 -> 3.68, 3.66 ms | 117 -> 81 | 3.78 -> 2.75% | 0.33 -> 0.84% |
-| worm close-up, `gi_rate = 2` | 9.07, 9.01 -> 6.76, 6.54 ms | 443 -> 325 | 0.68 -> 0.51% | 0.23 -> 0.78% |
-
-So 15-30% less tracer time (the sun rays, still at every pixel, are now a larger share of the
-rest), smoother but less steady: a quarter of the samples per frame makes the frame-to-frame
-change about twice as large (sqrt 4), and the fill spreads each sample over its neighbours,
-which the spatial passes then see as less noise. Screenshots of the paused views cannot be
-told apart, worm and grass-edge crops included (`captures/gires_*.png` in main). The mask
-(distance, normal) is the same as with `gi_res = 1` to the last pixel. Not judged in motion;
-not measured above 480x270.
-
 Screen-sized textures: 13 RGBA16F per scene camera before, 12 now (this frame's sky light
 shares a texture with the indirect-light filter's second temporary, which is first written
 after the temporal pass has read it). At 960x540 that is 4 MB per texture. Packing more
@@ -602,14 +558,7 @@ by the game's overlay). Their GPU cost was not separable from the shared GPU's n
 in further steps of the square root of two, so the blades cover the whole map, bigger in the
 distance (they used to fade out there; before/after `captures/shells_far_compare.png`, crop
 `captures/shells_far_crop.png`). The ground under the blades is darkened. A blade pixel reads the traced light of the ground behind it
-(the mask's distance check allows for the layer's height along the line of sight). With `shell_foot = 1`
-a blade pixel instead reads the traced light at its own foot: the point its layer was pushed out
-from, put on screen through the projection (x/z and y/z of the eye-space position change
-linearly across the screen, so their screen derivatives give the scale). Its distance is exact,
-so the mask's distance check holds; the old guess (the ground behind, as if flat) missed it on
-slopes, at grazing views and with the coarse mask, and such pixels fell back to full sun, which
-showed as blades blinking lit inside shadows while the camera moved or the wind swayed them.
-Where the foot is hidden or off screen, the old lookup is used.
+(the mask's distance check allows for the layer's height along the line of sight).
 
 Cost, 1080p, paused view of Apple Core Island with 50 grass draws (800 extra draws for 16
 layers): 0.4 to 0.7 ms of CPU per frame; GPU time is within the noise of the shared GPU
@@ -631,27 +580,6 @@ Known flaws: where grass meets another material it still ends in a step (the sca
 tufts, see below, lean out over it); the blade shadows are a shader test against the other
 blades, not traced (the tracer does not see the blades; they get the ground's traced light
 and shadow); edges are aliased like the rest of the game (no anti-aliasing).
-
-## Flowers, mushrooms, sea shells and vines
-
-Crafted ground detail, made by `scatter.c` from the terrain's own triangles like the stones
-(which stay under `scatter`), each with its own setting (a density, 0 = off, the default):
-- `flowers`: sparse clusters of 2 or 3 big chunky flowers on flat grass, a stem standing out of the shells
-  (5 to 6.5 units) and a five-petal star 5.2 to 6.8 units across in one of six bright colours
-  (white, yellow, pink, red, lilac, blue) with a yellow middle, seen from both sides;
-- `mushrooms`: one or two at a time on flat grass, a pale six-sided stem 4.2 to 6 units tall and
-  a domed cap 6 to 8 units across (red, orange, cream, tan or pink) with paler gills;
-- `seashells`: on flat sand, few ribbed scallop fans 4.8 to 6.4 units across in pastel pink, peach,
-  cream or lilac, and now and then a conch;
-- `vines`: from the top edges of rock cliffs with ground behind them, columns of leafy green
-  clumps hanging down (now and then a flower at the end), or clusters of chunky moss drips, about one per 12 units of cliff edge.
-  All are kept sparse and bright (the user rejected small dark specks); with `shell_skip_alpha = 1`
-  no decor is made on alpha-tested or blended terrain draws (the game's foliage cards).
-They are drawn in their own vertex colours: their texture coordinate z is 1, the terrain
-vertex program passes it on (only for these draws) and the fragment program then skips the
-texture, so the colours stay bright whatever ground they stand on; the game's lighting and the
-traced light still apply. They are not handed to the tracer (32-bit memory), so they cast no
-traced shadows.
 
 ## Moss on rock tops
 
@@ -1589,24 +1517,10 @@ run, so how the band looks on real cuts is not verified yet.
   pixel with the game's flat light. Compiles and runs; it did not visibly change the test view.
 - **Settings changed for the user:** `water_style = 0` (they prefer the game's light blue sea)
   and `scatter = 0` (the small dark stones read as black specks on sand).
-- **Hair at low tracing resolution: the mottling was drift, not the mask.** With `scale = 0.25`
-  a worm's afro looked mottled in a `bisect_view.py` sheet (`out/bis_q.png`). But cloud shadows
-  keep drifting while the game is paused, and the auto exposure follows them, so the same view
-  at the same settings changed between tiles shot seconds apart: `captures/coarse_afro_drift.png`
-  (scale 1 against scale 1 half a minute later differs as much as scale 1 against 0.25). Held
-  still, the afro at 0.25 matches scale 1 (RMS 1.6 to 2.0 of 255, against 1.1 for scale 1 against
-  itself; the same blotchiness and frame-to-frame flicker): `captures/coarse_afro_settled.png`.
-  `bisect_view.py` now shoots every tile with cloud shadows and auto exposure off (`--control`
-  repeats the first tile at the end). `hold_drift = 1` is the other way to hold the light still:
-  cloud shadows and the wind stop where they are and the auto exposure keeps its current value,
-  so a comparison keeps the look the game has.
-- **Still open: hair.** A first reading blamed the tracing resolution: at `scale = 0.25` the afro
-  looked mottled next to `scale = 1` (`out/bis_q.png`). That comparison was confounded and the
-  conclusion is withdrawn. While the game is paused, cloud shadows keep drifting and the auto
-  exposure follows them, so two shots a few seconds apart differ with no setting changed
-  (`captures/coarse_afro_drift.png`: `scale = 1` against itself 30 s later differs as much as
-  `1` against `0.25`). `bisect_view.py` now turns `cloud_shadows` and `auto_exposure` off for
-  all its shots. What makes the hair look wrong to the user is not established yet.
+- **Still open: hair at low tracing resolution.** With `scale = 0.25`, as the play copy uses at
+  4K, a worm's afro turns mottled (`out/bis_q.png`); at `scale = 1` it is smooth. More sky rays
+  soften it a little. Not fixed: it needs the tracer to afford a higher resolution, or a
+  resolution-aware filter.
 
 ## Shore
 

@@ -35,10 +35,10 @@ struct sc_set {
     float xf[16]; int has_xf;
     float lo[3], hi[3];         /* world box */
     u64 *edges; u8 *eflags; u32 nedges;     /* what it put in the edge map */
-    u8 *verts; u32 nverts;      /* 40 bytes each: position, normal, uv + flat-colour flag, colour */
+    u8 *verts; u32 nverts;      /* 36 bytes each: position, normal, uv, colour */
     u32 *idx; u32 nidx;
     GLuint vbo, ibo; int uploaded;
-    u32 nstones, nrubble, ntufts, ndecor;
+    u32 nstones, nrubble, ntufts;
 };
 
 static struct {
@@ -46,8 +46,6 @@ static struct {
     u64 *ekey; u32 *ecnt; u32 eused;    /* edge map: counts all | grass << 8 | flat << 16 */
     u32 echanged;                       /* frame of the last change to the map */
     int on; float density, size; u32 gen;
-    int stones;                         /* scatter = 1: stones, rubble and tufts */
-    float decor[4];                     /* moss decor: flowers, mushrooms, sea shells, vines (density, 0 = off) */
     u32 builds_logged, state_logged;
     u32 frame_builds, frame_built_at;
     double build_us; u32 nbuilds;
@@ -56,9 +54,7 @@ static struct {
     int injecting; u32 inject_frame;    /* inject_frame: R.frame + 1 of the last injection */
 } SC;
 
-/* t[2] = 1: drawn in its vertex colour alone (the decor: flowers, mushrooms, shells, vines;
-   the terrain vertex program passes it on and the fragment program skips the texture) */
-typedef struct { float p[3], n[3], t[3]; u8 c[4]; } SVert;     /* 40 bytes */
+typedef struct { float p[3], n[3], t[2]; u8 c[4]; } SVert;     /* 36 bytes */
 
 void rt_set_scatter(int on, float density, float size)
 {
@@ -68,23 +64,7 @@ void rt_set_scatter(int on, float density, float size)
         SC.density = density; SC.size = size;
         SC.gen++;                       /* every set is made again */
     }
-    if (on != SC.stones) SC.gen++;
-    SC.stones = on;
-    SC.on = SC.stones || SC.decor[0] > 0 || SC.decor[1] > 0 || SC.decor[2] > 0 || SC.decor[3] > 0;
-}
-
-/* moss decor: chunky flower and mushroom clusters on grass, sea shells on sand, vines and moss
-   drips hanging from cliff tops (each a density, 0 = off). */
-void rt_set_decor(float flowers, float mushrooms, float seashells, float vines)
-{
-    float v[4];
-    int i;
-    v[0] = flowers; v[1] = mushrooms; v[2] = seashells; v[3] = vines;
-    for (i = 0; i < 4; i++) {
-        if (v[i] < 0) v[i] = 0;
-        if (v[i] != SC.decor[i]) { SC.decor[i] = v[i]; SC.gen++; }
-    }
-    SC.on = SC.stones || SC.decor[0] > 0 || SC.decor[1] > 0 || SC.decor[2] > 0 || SC.decor[3] > 0;
+    SC.on = on;
 }
 
 static u32 sc_rand(u32 *s)
@@ -342,7 +322,6 @@ static u32 *sc_i; static u32 sc_ni, sc_icap;
 static u32 sc_add_vert(void)
 {
     if (sc_nv >= sc_vcap && !grow_pool((void **)&sc_v, &sc_vcap, sc_nv + 1, sizeof(SVert))) return 0xffffffffu;
-    memset(&sc_v[sc_nv], 0, sizeof(SVert));
     return sc_nv++;
 }
 static void sc_add_tri(u32 a, u32 b, u32 c)
@@ -550,314 +529,6 @@ static u32 sc_edge_count(const float *a, const float *b)
 }
 
 /* Makes the objects of one draw. */
-
-/* ---- moss decor: flowers, mushrooms, sea shells, vines (all in their own vertex colours) ---- */
-static u32 sc_fvert(const float *p, const float *n, const float *uv, const float *rgb)
-{
-    u32 vi = sc_add_vert();
-    SVert *v;
-    int j;
-    if (vi == 0xffffffffu) return vi;
-    v = &sc_v[vi];
-    for (j = 0; j < 3; j++) { v->p[j] = p[j]; v->n[j] = n[j]; }
-    sc_norm(v->n);
-    v->t[0] = uv[0]; v->t[1] = uv[1]; v->t[2] = 1.0f;
-    sc_colour(v->c, rgb, 1.0f);
-    return vi;
-}
-
-/* A chunky three-sided spike from base along dir (unit), root colour to tip colour. */
-static void sc_fspike(const float *b, const float *dir, float len, float w, const float *uv,
-                      const float *root, const float *tipc, float a0)
-{
-    float t1[3], t2[3], p[3], nn[3], tip[3];
-    u32 vi[4];
-    int k, j;
-    sc_basis(dir, t1, t2);
-    for (j = 0; j < 3; j++) tip[j] = b[j] + dir[j] * len;
-    for (k = 0; k < 3; k++) {
-        float a = a0 + 2.0943951f * (float)k, ca = cosf(a), sa = sinf(a);
-        for (j = 0; j < 3; j++) { p[j] = b[j] + w * (t1[j] * ca + t2[j] * sa); nn[j] = t1[j] * ca + t2[j] * sa + dir[j] * 0.3f; }
-        vi[k] = sc_fvert(p, nn, uv, root);
-    }
-    vi[3] = sc_fvert(tip, dir, uv, tipc);
-    sc_add_tri(vi[0], vi[1], vi[3]); sc_add_tri(vi[1], vi[2], vi[3]); sc_add_tri(vi[2], vi[0], vi[3]);
-}
-
-/* A blob of foliage: a stone made by sc_stone, then turned into a flat colour. */
-static void sc_fblob(const struct sc_tri *T, const float *c, const float *uv, const float *rgb, const float *n,
-                     float r, u32 *rs)
-{
-    u32 b = sc_nv, k;
-    float one[3] = { 1, 1, 1 };
-    sc_stone(T, c, uv, one, n, r, 0.0f, 1.0f, rs);
-    for (k = b; k < sc_nv; k++) {
-        float jit = 0.9f + 0.2f * sc_rf(rs), col[3];
-        int j;
-        for (j = 0; j < 3; j++) col[j] = rgb[j] * jit;
-        sc_colour(sc_v[k].c, col, 1.0f);
-        sc_v[k].t[2] = 1.0f;
-    }
-}
-
-static const float sc_petal[6][3] = {
-    { 1.0f, 0.95f, 0.9f }, { 1.0f, 0.86f, 0.2f }, { 1.0f, 0.45f, 0.62f },
-    { 0.95f, 0.3f, 0.22f }, { 0.72f, 0.55f, 1.0f }, { 0.4f, 0.62f, 1.0f } };
-
-/* A flower: a stem standing up out of the grass (taller than the shells) and a star of five
-   petals, seen from both sides. */
-static void sc_flower(const float *foot, const float *up, const float *uv, u32 *rs)
-{
-    float sz = SC.size, h = sz * (5.0f + 1.5f * sc_rf(rs)), R = sz * (2.6f + 0.8f * sc_rf(rs));
-    float stem[3] = { 0.3f, 0.62f, 0.2f }, stem2[3] = { 0.42f, 0.75f, 0.28f };
-    const float *pc = sc_petal[sc_rand(rs) % 6];
-    float pd[3], ctr[3] = { 1.0f, 0.78f, 0.15f }, cn[3], t1[3], t2[3], c[3], tilt[3], fn[3], bn[3];
-    float a0 = 6.2831853f * sc_rf(rs), lean[3];
-    u32 top[11], bot[11];
-    int k, j;
-    sc_basis(up, t1, t2);
-    for (j = 0; j < 3; j++) {
-        lean[j] = up[j] + (t1[j] * (sc_rf(rs) - 0.5f) + t2[j] * (sc_rf(rs) - 0.5f)) * 0.35f;
-    }
-    sc_norm(lean);
-    sc_fspike(foot, lean, h * 1.05f, sz * 0.4f, uv, stem, stem2, a0);
-    for (j = 0; j < 3; j++) c[j] = foot[j] + lean[j] * h;
-    for (j = 0; j < 3; j++) tilt[j] = up[j] + (t1[j] * (sc_rf(rs) - 0.5f) + t2[j] * (sc_rf(rs) - 0.5f)) * 0.7f;
-    sc_norm(tilt);
-    sc_basis(tilt, t1, t2);
-    for (j = 0; j < 3; j++) { pd[j] = pc[j] * 0.8f; fn[j] = tilt[j]; bn[j] = -tilt[j]; cn[j] = c[j] + tilt[j] * R * 0.18f; }
-    top[10] = sc_fvert(cn, fn, uv, ctr);
-    bot[10] = sc_fvert(cn, bn, uv, ctr);
-    for (k = 0; k < 10; k++) {
-        float a = a0 + 0.62831853f * (float)k, rr = (k & 1) ? R * 0.42f : R, p[3], dip = (k & 1) ? 0.05f : -0.12f;
-        for (j = 0; j < 3; j++) p[j] = c[j] + (t1[j] * cosf(a) + t2[j] * sinf(a)) * rr + tilt[j] * (R * dip);
-        top[k] = sc_fvert(p, fn, uv, (k & 1) ? pd : pc);
-        bot[k] = sc_fvert(p, bn, uv, (k & 1) ? pd : pc);
-    }
-    for (k = 0; k < 10; k++) {
-        sc_add_tri(top[10], top[k], top[(k + 1) % 10]);
-        sc_add_tri(bot[10], bot[(k + 1) % 10], bot[k]);
-    }
-}
-
-static const float sc_cap[5][3] = {
-    { 0.88f, 0.16f, 0.1f }, { 0.96f, 0.52f, 0.12f }, { 0.95f, 0.85f, 0.6f }, { 0.9f, 0.74f, 0.48f }, { 0.92f, 0.45f, 0.62f } };
-
-/* A mushroom: a pale six-sided stem and a domed cap (top colour, paler gills under it). */
-static void sc_mushroom(const float *foot, const float *up, const float *uv, u32 *rs)
-{
-    float sz = SC.size, H = sz * (4.2f + 1.8f * sc_rf(rs)), rs_ = sz * (0.7f + 0.3f * sc_rf(rs)), Rc = sz * (3.0f + 1.0f * sc_rf(rs));
-    float stemc[3] = { 0.96f, 0.93f, 0.84f }, gill[3] = { 0.86f, 0.78f, 0.66f }, t1[3], t2[3], ax[3], capc[3], capt[3];
-    const float *cc = sc_cap[sc_rand(rs) % 5];
-    float a0 = 6.2831853f * sc_rf(rs);
-    u32 lo[6], hi[6], rim[9], mid[9], apex, grim[9], gc;
-    int k, j;
-    for (j = 0; j < 3; j++) ax[j] = up[j] + 0.0f;
-    sc_basis(ax, t1, t2);
-    for (j = 0; j < 3; j++) { ax[j] = up[j] + (t1[j] * (sc_rf(rs) - 0.5f) + t2[j] * (sc_rf(rs) - 0.5f)) * 0.3f; }
-    sc_norm(ax);
-    sc_basis(ax, t1, t2);
-    for (k = 0; k < 6; k++) {
-        float a = a0 + 1.0471976f * (float)k, d[3], p[3], q[3];
-        for (j = 0; j < 3; j++) {
-            d[j] = t1[j] * cosf(a) + t2[j] * sinf(a);
-            p[j] = foot[j] - ax[j] * 0.3f * sz + d[j] * rs_ * 1.15f;
-            q[j] = foot[j] + ax[j] * H + d[j] * rs_;
-        }
-        lo[k] = sc_fvert(p, d, uv, stemc);
-        hi[k] = sc_fvert(q, d, uv, stemc);
-    }
-    for (k = 0; k < 6; k++) { sc_add_tri(lo[k], lo[(k + 1) % 6], hi[(k + 1) % 6]); sc_add_tri(lo[k], hi[(k + 1) % 6], hi[k]); }
-    for (j = 0; j < 3; j++) { capc[j] = cc[j]; capt[j] = cc[j] * 1.12f; }
-    for (k = 0; k < 9; k++) {
-        float a = a0 + 0.6981317f * (float)k, d[3], p[3], q[3], np[3], nq[3];
-        for (j = 0; j < 3; j++) {
-            d[j] = t1[j] * cosf(a) + t2[j] * sinf(a);
-            p[j] = foot[j] + ax[j] * (H - Rc * 0.18f) + d[j] * Rc;
-            q[j] = foot[j] + ax[j] * (H + Rc * 0.42f) + d[j] * Rc * 0.66f;
-            np[j] = d[j] + ax[j] * 0.15f;
-            nq[j] = d[j] * 0.7f + ax[j] * 0.7f;
-        }
-        rim[k] = sc_fvert(p, np, uv, capc);
-        mid[k] = sc_fvert(q, nq, uv, capt);
-        {
-            float gn[3];
-            for (j = 0; j < 3; j++) gn[j] = -ax[j];
-            grim[k] = sc_fvert(p, gn, uv, gill);
-        }
-    }
-    {
-        float a[3], gn[3], g[3];
-        for (j = 0; j < 3; j++) { a[j] = foot[j] + ax[j] * (H + Rc * 0.62f); gn[j] = -ax[j]; g[j] = foot[j] + ax[j] * (H - Rc * 0.05f); }
-        apex = sc_fvert(a, ax, uv, capt);
-        gc = sc_fvert(g, gn, uv, gill);
-    }
-    for (k = 0; k < 9; k++) {
-        int n2 = (k + 1) % 9;
-        sc_add_tri(rim[k], rim[n2], mid[n2]); sc_add_tri(rim[k], mid[n2], mid[k]);
-        sc_add_tri(mid[k], mid[n2], apex);
-        sc_add_tri(gc, grim[n2], grim[k]);
-    }
-}
-
-static const float sc_shellc[4][3] = {
-    { 1.0f, 0.74f, 0.78f }, { 1.0f, 0.83f, 0.64f }, { 0.98f, 0.94f, 0.84f }, { 0.86f, 0.77f, 0.97f } };
-
-/* A sea shell lying on the sand: a ribbed scallop fan, or now and then a conch (a spike on its side). */
-static void sc_seashell(const float *foot, const float *n, const float *uv, u32 *rs)
-{
-    float sz = SC.size, R = sz * (2.4f + 0.8f * sc_rf(rs)), t1[3], t2[3], a0 = 6.2831853f * sc_rf(rs), dir[3], side[3];
-    const float *pc = sc_shellc[sc_rand(rs) % 4];
-    float lite[3], dark[3];
-    int k, j;
-    for (j = 0; j < 3; j++) { lite[j] = pc[j]; dark[j] = pc[j] * 0.82f; }
-    sc_basis(n, t1, t2);
-    for (j = 0; j < 3; j++) { dir[j] = t1[j] * cosf(a0) + t2[j] * sinf(a0); side[j] = -t1[j] * sinf(a0) + t2[j] * cosf(a0); }
-    if (sc_rf(rs) < 0.25f) {
-        float b[3], d2[3], tipc[3] = { 0.95f, 0.6f, 0.35f };
-        for (j = 0; j < 3; j++) { b[j] = foot[j] + n[j] * R * 0.35f - dir[j] * R * 0.6f; d2[j] = dir[j] + n[j] * 0.08f; }
-        sc_norm(d2);
-        sc_fspike(b, d2, R * 2.0f, R * 0.5f, uv, lite, tipc, a0);
-        return;
-    }
-    {
-        u32 hinge, apexv, rim[9];
-        float hp[3], ap[3], an[3];
-        for (j = 0; j < 3; j++) { hp[j] = foot[j] - dir[j] * R * 0.45f + n[j] * 0.05f; ap[j] = foot[j] + dir[j] * R * 0.1f + n[j] * R * 0.38f; an[j] = n[j]; }
-        hinge = sc_fvert(hp, an, uv, dark);
-        apexv = sc_fvert(ap, an, uv, lite);
-        for (k = 0; k < 9; k++) {
-            float a = -1.25f + 2.5f * (float)k / 8.0f, p[3], nn[3], hgt = (k & 1) ? 0.16f : 0.05f;
-            for (j = 0; j < 3; j++) {
-                float d = dir[j] * cosf(a) + side[j] * sinf(a);
-                p[j] = foot[j] - dir[j] * R * 0.45f + d * R + n[j] * (R * hgt);
-                nn[j] = n[j] + d * 0.5f;
-            }
-            rim[k] = sc_fvert(p, nn, uv, (k & 1) ? lite : dark);
-        }
-        for (k = 0; k < 8; k++) { sc_add_tri(apexv, rim[k], rim[k + 1]); sc_add_tri(hinge, rim[k + 1], rim[k]); }
-        sc_add_tri(hinge, rim[0], apexv); sc_add_tri(hinge, apexv, rim[8]);
-    }
-}
-
-static const float sc_leaf[4][3] = {
-    { 0.26f, 0.62f, 0.2f }, { 0.36f, 0.72f, 0.22f }, { 0.3f, 0.62f, 0.3f }, { 0.46f, 0.76f, 0.3f } };
-
-/* moss decor for one terrain triangle (object space; up: object-space world up). */
-static void sc_decor(struct sc_set *s, const struct sc_tri *T, const float *up, int grassok, u32 *rs)
-{
-    float sz = SC.size;
-    u32 n, q;
-    if (s->kind == SK_GRASS && grassok && T->slope > 0.75f) {
-        int kind;
-        for (kind = 0; kind < 2; kind++) {
-            float per = (kind == 0 ? 0.0003f : 0.0002f) * SC.decor[kind] / (sz * sz), want = T->area * per;
-            if (SC.decor[kind] <= 0) continue;
-            n = (u32)want + (sc_rf(rs) < want - floorf(want) ? 1 : 0);
-            for (q = 0; q < n && q < 8; q++) {
-                float b1 = sc_rf(rs), b2 = sc_rf(rs), foot[3], uv[2], col[4], t1[3], t2[3];
-                u32 m, cnt = (kind == 0 ? 2 : 1) + sc_rand(rs) % 2;
-                if (b1 + b2 > 1) { b1 = 1 - b1; b2 = 1 - b2; }
-                sc_lerp_corner(T, 1 - b1 - b2, b1, b2, foot, uv, col);
-                sc_basis(up, t1, t2);
-                for (m = 0; m < cnt; m++) {
-                    float a = 6.2831853f * sc_rf(rs), r = sz * (kind == 0 ? 4.0f : 3.5f) * sqrtf(sc_rf(rs)), f[3];
-                    int j;
-                    for (j = 0; j < 3; j++) f[j] = foot[j] + (t1[j] * cosf(a) + t2[j] * sinf(a)) * r;
-                    if (kind == 0) sc_flower(f, up, uv, rs); else sc_mushroom(f, up, uv, rs);
-                    s->ndecor++;
-                }
-            }
-        }
-    }
-    if (s->kind == SK_SAND && SC.decor[2] > 0 && T->slope > 0.7f) {
-        float want = T->area * 0.0003f * SC.decor[2] / (sz * sz);
-        n = (u32)want + (sc_rf(rs) < want - floorf(want) ? 1 : 0);
-        for (q = 0; q < n && q < 8; q++) {
-            float b1 = sc_rf(rs), b2 = sc_rf(rs), foot[3], uv[2], col[4];
-            if (b1 + b2 > 1) { b1 = 1 - b1; b2 = 1 - b2; }
-            sc_lerp_corner(T, 1 - b1 - b2, b1, b2, foot, uv, col);
-            sc_seashell(foot, T->fo, uv, rs);
-            s->ndecor++;
-        }
-    }
-    if (s->kind == SK_ROCK && SC.decor[3] > 0 && T->slope < 0.45f && T->slope > -0.25f) {
-        int k;
-        for (k = 0; k < 3; k++) {
-            const float *a = T->w[k], *b = T->w[(k + 1) % 3], *c = T->w[(k + 2) % 3];
-            float mid[3], e[3], len, hor[3], hl, ho[3], drop;
-            int j, found = 0;
-            for (j = 0; j < 3; j++) { mid[j] = 0.5f * (a[j] + b[j]); e[j] = b[j] - a[j]; }
-            len = sqrtf(sc_dot(e, e));
-            if (len < 2.0f * sz || fabsf(e[1]) > 0.35f * len) continue;              /* not a level edge */
-            if (c[1] > a[1] - 0.3f * len || c[1] > b[1] - 0.3f * len) continue;     /* not the top edge */
-            drop = (a[1] < b[1] ? a[1] : b[1]) - c[1];
-            if (drop < 4.0f * sz) continue;
-            hor[0] = T->f[0]; hor[1] = 0; hor[2] = T->f[2];
-            hl = sc_norm(hor);
-            if (hl < 0.2f) continue;
-            {
-                /* ground on top, just behind the edge */
-                static const float offs[2] = { 0.6f, -0.6f };
-                float hiy = a[1] > b[1] ? a[1] : b[1], q1[3];
-                int o;
-                for (o = 0; o < 2 && !found; o++) {
-                    q1[0] = mid[0] - hor[0] * 1.5f; q1[1] = hiy + offs[o]; q1[2] = mid[2] - hor[2] * 1.5f;
-                    if (sc_flat_at(q1)) found = 1;
-                }
-            }
-            if (!found) continue;
-            ho[0] = hor[0] * s->model[0] + hor[1] * s->model[1] + hor[2] * s->model[2];
-            ho[1] = hor[0] * s->model[4] + hor[1] * s->model[5] + hor[2] * s->model[6];
-            ho[2] = hor[0] * s->model[8] + hor[1] * s->model[9] + hor[2] * s->model[10];
-            sc_norm(ho);
-            n = (u32)(len / (12.0f * sz) * SC.decor[3] + sc_rf(rs));
-            for (q = 0; q < n && q < 24; q++) {
-                float tt = sc_rf(rs), foot[3], uv[2], col[4], b0 = 0, b1 = 0, b2 = 0, top[3];
-                if (k == 0) { b0 = 1 - tt; b1 = tt; } else if (k == 1) { b1 = 1 - tt; b2 = tt; } else { b2 = 1 - tt; b0 = tt; }
-                sc_lerp_corner(T, b0, b1, b2, foot, uv, col);
-                for (j = 0; j < 3; j++) top[j] = foot[j] + ho[j] * (0.5f * sz) + up[j] * (0.3f * sz);
-                if (sc_rf(rs) < 0.6f) {
-                    /* a vine: leafy clumps hanging in a column, smaller towards its end */
-                    u32 m, segs = 3 + sc_rand(rs) % 5;
-                    float along = sc_rf(rs) * 6.283f;
-                    const float *lc = sc_leaf[sc_rand(rs) % 4];
-                    if ((float)segs * 1.5f * sz > drop) segs = (u32)(drop / (1.5f * sz));
-                    for (m = 0; m < segs; m++) {
-                        float cpos[3], r = sz * (1.6f - 0.1f * (float)m) * (0.85f + 0.3f * sc_rf(rs)), lcol[3];
-                        for (j = 0; j < 3; j++) {
-                            cpos[j] = top[j] - up[j] * (sz * (0.6f + 1.5f * (float)m)) + ho[j] * (sz * (0.35f + 0.25f * sinf(along + (float)m)));
-                            lcol[j] = lc[j] * (0.92f + 0.12f * sc_rf(rs));
-                        }
-                        sc_fblob(T, cpos, uv, lcol, ho, r, rs);
-                    }
-                    if (sc_rf(rs) < 0.3f) {
-                        /* now and then a flower at its end */
-                        float cpos[3];
-                        for (j = 0; j < 3; j++) cpos[j] = top[j] - up[j] * (sz * (0.6f + 1.5f * (float)segs)) + ho[j] * (0.6f * sz);
-                        sc_fblob(T, cpos, uv, sc_petal[2 + sc_rand(rs) % 3], ho, sz * 0.7f, rs);
-                    }
-                } else {
-                    /* moss drips: chunky green spikes hanging down */
-                    u32 m, cnt = 2 + sc_rand(rs) % 3;
-                    float mroot[3] = { 0.36f, 0.66f, 0.24f }, mtip[3] = { 0.3f, 0.58f, 0.22f };
-                    for (m = 0; m < cnt; m++) {
-                        float b[3], d[3], L = sz * (2.0f + 3.0f * sc_rf(rs));
-                        if (L > drop * 0.8f) L = drop * 0.8f;
-                        for (j = 0; j < 3; j++) {
-                            b[j] = top[j] + (ho[j] * 0.2f) * sz + (sc_rf(rs) - 0.5f) * sz * 1.2f * (j == 1 ? 0 : 1);
-                            d[j] = -up[j] + ho[j] * 0.12f;
-                        }
-                        sc_norm(d);
-                        sc_fspike(b, d, L, sz * (0.55f + 0.25f * sc_rf(rs)), uv, mroot, mtip, sc_rf(rs) * 6.283f);
-                    }
-                }
-                s->ndecor++;
-            }
-        }
-    }
-}
-
 static void sc_build(struct sc_set *s, const struct sc_src *src)
 {
     float up[3], dens = SC.density, sz = SC.size, sd = 1.0f;
@@ -865,7 +536,7 @@ static void sc_build(struct sc_set *s, const struct sc_src *src)
     double t0 = qpc_us();
     int grass = s->kind == SK_GRASS || s->kind == SK_MOSS, fringe = 0;
     sc_nv = sc_ni = 0;
-    s->nstones = s->nrubble = s->ntufts = s->ndecor = 0;
+    s->nstones = s->nrubble = s->ntufts = 0;
     if (layer && mats[layer].scat_d > 0) sd = mats[layer].scat_d;
     sc_up_object(s->model, up);
     if (grass && s->nedges) {
@@ -885,7 +556,7 @@ static void sc_build(struct sc_set *s, const struct sc_src *src)
         if (T.area < 1e-6f) continue;
         rs = (u32)sc_point_key(T.w[0]) ^ (u32)(sc_point_key(T.w[1]) >> 7) ^ (u32)(sc_point_key(T.w[2]) >> 13) ^ 0xA5A5A5A5u;
         sc_rand(&rs);
-        if (SC.stones && (s->kind == SK_ROCK || s->kind == SK_SAND)) {
+        if (s->kind == SK_ROCK || s->kind == SK_SAND) {
             /* pebbles on flat ground */
             if (T.slope > 0.55f) {
                 float per = (s->kind == SK_ROCK ? 0.006f : 0.002f) * dens * sd / (sz * sz);
@@ -950,7 +621,7 @@ static void sc_build(struct sc_set *s, const struct sc_src *src)
                     }
                 }
             }
-        } else if (SC.stones && grass && !fringe && T.slope > 0.2f) {
+        } else if (grass && !fringe && T.slope > 0.2f) {
             /* tufts along the border of the grass */
             for (k = 0; k < 3; k++) {
                 const float *a = T.w[k], *b = T.w[(k + 1) % 3], *c = T.w[(k + 2) % 3];
@@ -978,7 +649,6 @@ static void sc_build(struct sc_set *s, const struct sc_src *src)
                 (void)c;
             }
         }
-        sc_decor(s, &T, up, grass && !fringe, &rs);
     }
     sc_free_geometry(s);
     if (sc_ni) {
@@ -995,8 +665,8 @@ static void sc_build(struct sc_set *s, const struct sc_src *src)
     SC.build_us += qpc_us() - t0; SC.nbuilds++;
     if (s->nidx && SC.builds_logged < 12) {
         rt_log("rt: scatter: terrain draw (texture %08x, kind %u, %u triangles) -> %u stones, %u rubble, %u tufts, "
-               "%u decor, %u vertices, %.2f ms", layer ? mats[layer].hash : 0, s->kind, src->ntri, s->nstones, s->nrubble,
-               s->ntufts, s->ndecor, s->nverts, (qpc_us() - t0) / 1000.0);
+               "%u vertices, %.2f ms", layer ? mats[layer].hash : 0, s->kind, src->ntri, s->nstones, s->nrubble, s->ntufts,
+               s->nverts, (qpc_us() - t0) / 1000.0);
     }
 }
 
@@ -1082,8 +752,8 @@ int rt_scatter_draw(const struct rt_draw *d, const float *model)
     glDisableClientState(GL_EDGE_FLAG_ARRAY);
     glEnableClientState(GL_VERTEX_ARRAY); glVertexPointer(3, GL_FLOAT, sizeof(SVert), (void *)0);
     glEnableClientState(GL_NORMAL_ARRAY); glNormalPointer(GL_FLOAT, sizeof(SVert), (void *)12);
-    glEnableClientState(GL_TEXTURE_COORD_ARRAY); glTexCoordPointer(3, GL_FLOAT, sizeof(SVert), (void *)24);
-    glEnableClientState(GL_COLOR_ARRAY); glColorPointer(4, GL_UNSIGNED_BYTE, sizeof(SVert), (void *)36);
+    glEnableClientState(GL_TEXTURE_COORD_ARRAY); glTexCoordPointer(2, GL_FLOAT, sizeof(SVert), (void *)24);
+    glEnableClientState(GL_COLOR_ARRAY); glColorPointer(4, GL_UNSIGNED_BYTE, sizeof(SVert), (void *)32);
     glDrawElements(GL_TRIANGLES, (GLsizei)s->nidx, GL_UNSIGNED_INT, (void *)0);
     glPopClientAttrib();
     return 1;
@@ -1105,8 +775,6 @@ static void sc_inject(const float *light_view)
         if (s->state != 2 || !s->nidx || R.frame - s->seen > 1800) continue;
         /* Tufts stay out: thin, many triangles, and the memory of this 32-bit game is short. */
         if (s->kind == SK_GRASS || s->kind == SK_MOSS) continue;
-        /* moss decor without the stones: kept out of the tracer (32-bit memory) */
-        if (!SC.stones) continue;
         memset(&d, 0, sizeof d);
         d.mode = GL_TRIANGLES; d.count = s->nidx; d.itype = GL_UNSIGNED_INT; d.indices = s->idx;
         d.v_on = 1; d.v_size = 3; d.v_stride = sizeof(SVert); d.v_type = GL_FLOAT; d.v_ptr = s->verts;
