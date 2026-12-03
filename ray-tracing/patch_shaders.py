@@ -270,11 +270,31 @@ UNIFORMS = ("float4 inWPos : WPOS,\n\t\t\t\t\t\tuniform sampler2D rtMask,\n\t\t\
             "\t\t\t\t\t\tuniform float4 rtRelief,\n")
 CALL = "RtLight( rtMask, rtBounce, rtRefl, rtParams, rtParams2, inWPos, length( inPos ), %s, %s, rtAmbient, rtSpec )"
 CALL_FF = CALL % ("lightAmbientCol", "lightDiffuseCol")
-CALL_LS = (CALL % ("globalAmbient", "globalDiffuse")).replace("length( inPos )", "length( inPos ) + rtShellDepth")
+CALL_LS = (CALL % ("globalAmbient", "globalDiffuse")).replace("inWPos, length( inPos )", "float4( rtShellW, inWPos.zw ), rtShellEye")
 DECL = "\tfloat3 rtAmbient;\n\tfloat3 rtSpec;\n\tfloat rtSun = "
 
 # Shell layers for grass and moss (terrain only). See the comment inside.
 SHELL_HELPER = """
+// moss: 1 if the traced mask holds the surface at this distance at screen position wpos (the
+// same test RtLight makes; with a coarser mask, any of the four mask pixels around counts).
+float RtMaskHolds( sampler2D rtMask, float4 rtParams, float4 rtParams2, float2 wpos, float eyeDist )
+{
+	float2 uv = wpos * rtParams.yz;
+	float tol = 0.03f * eyeDist + 0.25f;
+	if ( uv.x < 0 || uv.y < 0 || uv.x > 1 || uv.y > 1 )
+		return 0;
+	if ( rtParams2.x < 0.5f )
+		return abs( tex2D( rtMask, uv ).y - eyeDist ) <= tol ? 1 : 0;
+	float2 base = floor( uv * rtParams2.yz - 0.5f );
+	float2 inv = 1.0f / rtParams2.yz;
+	float ok = 0;
+	for ( int j = 0; j < 2; j++ )
+		for ( int i = 0; i < 2; i++ )
+			if ( abs( tex2D( rtMask, ( base + float2( i, j ) + 0.5f ) * inv ).y - eyeDist ) <= tol )
+				ok = 1;
+	return ok;
+}
+
 // --- shell layers (wumrt) -------------------------------------------------------
 // Grass and moss are drawn as a stack of copies of the terrain, each pushed a little further
 // out along the surface normal, and every copy keeps only the pixels that lie inside a blade
@@ -545,7 +565,7 @@ CHAR_HELPER = """
 // eye space). The tracer's sun visibility on skin turned away from the sun is the far side's.
 void RtSkin( float4 rtChar, float4 rtChar2, sampler2D rtMask, sampler2D rtRefl, float4 rtParams, float4 rtParams2,
 			 float4 wpos, float eyeDist, float3 inNormal, float3 inCamera, float3 inLight, float3 lightDiffuseCol,
-			 float3 lightAmbientCol, float rtSun, float3 texCol, inout float3 baseCol, inout float3 additiveCol )
+			 float3 lightAmbientCol, float rtSun, float3 texCol, float2 hairUv, inout float3 baseCol, inout float3 additiveCol )
 {
 	if ( rtChar.x < 0.5f || rtParams.x < 0.5f )
 		return;
@@ -615,6 +635,34 @@ void RtSkin( float4 rtChar, float4 rtChar2, sampler2D rtMask, sampler2D rtRefl, 
 		baseCol += rimColA * ( rimA * rtChar.z );
 		float3 hA = normalize( l + v );
 		additiveCol += lightDiffuseCol * ( pow( saturate( dot( n, hA ) ), 12 ) * rtSun * 0.25f * rtChar.z );
+		if ( rtChar.x > 5.5f && rtChar.w > 0 )
+		{
+			// Hair (hair_sheen = rtChar.w): strands run down the head (the world's up, flattened
+			// onto the surface), so the light makes a band across them, as on a cartoon afro.
+			// The band fades out on the crown (no strand direction there: it would make a pale
+			// cap), is broken into chunky curls along the texture (stays on the model, no fine
+			// fur), and takes the hair's own colour; sun where it reaches, the sky softly in shade.
+			float3 tH = up - n * dot( n, up );
+			float tLen = length( tH );
+			tH /= max( tLen, 1e-3f );
+			float side = smoothstep( 0.35f, 0.8f, tLen );		// 0 on the crown, 1 from ~45 degrees down
+			float tS = dot( tH, hA );
+			float bandS = smoothstep( 0.35f, 0.85f, pow( saturate( 1 - tS * tS ), 10 ) ) * saturate( ndl * 2 + 0.2f ) * rtSun;
+			float3 hU = normalize( up + v );
+			float tU = dot( tH, hU );
+			float bandU = smoothstep( 0.35f, 0.85f, pow( saturate( 1 - tU * tU ), 10 ) ) * sky;
+			float curls = 1;
+			if ( any( hairUv != float2( 0, 0 ) ) )
+			{
+				float2 q = hairUv * 4.0f * 6.2832f;
+				float c = sin( q.x + 1.6f * sin( q.y * 0.5f ) ) * sin( q.y + 1.3f * sin( q.x * 0.7f ) );
+				curls = 0.25f + 0.75f * smoothstep( -0.2f, 0.5f, c );
+			}
+			float3 hue = texCol / max( max( texCol.r, max( texCol.g, texCol.b ) ), 0.03f );
+			float3 tint = lerp( hue, float3( 1, 1, 1 ), 0.2f );
+			additiveCol += ( lightDiffuseCol * ( bandS * 0.3f ) + lightAmbientCol * ( bandU * 0.12f ) ) * tint * ( side * curls * rtChar.w );
+			baseCol += rimColA * tint * ( rimA * 0.3f * rtChar.w );
+		}
 		return;
 	}
 	if ( rtChar.x > 3.5f )
@@ -671,7 +719,8 @@ for name, tex in (("void FFFragmentMainLit(", "float3( 0.5f, 0.5f, 0.5f )"),
     at = s.index(end, start) + len(end)
     assert at - start < 3500, name
     s = (s[:at] + "\tRtSkin( rtChar, rtChar2, rtMask, rtRefl, rtParams, rtParams2, inWPos, length( inPos ), inNormal, inPos,\n"
-         "\t\t\tinLightVector, lightDiffuseCol, lightAmbientCol, rtSun, " + tex + ", baseCol, additiveCol );\n" + s[at:])
+         "\t\t\tinLightVector, lightDiffuseCol, lightAmbientCol, rtSun, " + tex + ", "
+         + ("inTexCoord0" if "Tex" in name else "float2( 0, 0 )") + ", baseCol, additiveCol );\n" + s[at:])
 p.write_text(s, encoding="latin1", newline="")
 
 # ---- FixedFunction.cg: smoke puffs lit like soft volumes (wumrt.c sets rtSmoke for smoke only) ----
@@ -754,7 +803,7 @@ rep("// If we're in shadow, return zero, otherwise return 1\n", HELPER + SHELL_H
 # the game's own draw); the harness repeats grass draws with growing offsets.
 SHELL_UNIFORM = "\t\t\t\t\t\tuniform float4 rtShell,\n"
 WIND_UNIFORM = "\t\t\t\t\t\tuniform float4 rtWind,\n"
-# characters stream: backlit blades, rtBlade = (glow strength, tip highlight, 0, 0)
+# characters stream: backlit blades, rtBlade = (glow strength, tip highlight, moss shell_foot, 0)
 WIND_UNIFORM += "\t\t\t\t\t\tuniform float4 rtBlade,\n"
 rep("\t\t\t\t\t\tuniform float4x4 texTransform,\n\t\t\t\t\t\tuniform float4x4 shadowMatrix )\n{\n\tfloat4x4 modelView, modelViewProjection;\n",
     "\t\t\t\t\t\tuniform float4x4 texTransform,\n" + SHELL_UNIFORM +
@@ -773,6 +822,8 @@ rep("\toutTexCoord0 = mul( inTexCoord0, texTransform );\n\toutColour = inColour;
     "\toutTexCoord0 = mul( inTexCoord0, texTransform );\n"
     "\t// wumrt moss: how much the surface faces world up, for moss on rock tops (z is unused)\n"
     "\toutTexCoord0.z = normalize( mul( float4( inNormal, 0 ), model ).xyz ).y;\n"
+    "\t// wumrt moss decor (scatter draws only): tex coord z = 1 means drawn in the vertex colour alone\n"
+    "\toutTexCoord0.w = rtShell.w > 0.5f ? inTexCoord0.z : 0;\n"
     "\toutColour = inColour;\n")
 rep("\t\t\t\t\t\tuniform float4x4 texTransform,\n\t\t\t\t\t\tuniform float4x4 shadowMatrix )\n{\n\tLandscapeVertexMain(",
     "\t\t\t\t\t\tuniform float4x4 texTransform,\n" + SHELL_UNIFORM +
@@ -781,9 +832,26 @@ rep("\t\t\t\t\t\t model, view, projection, globalLightDir, texTransform, shadowM
     "\t\t\t\t\t\t model, view, projection, globalLightDir, texTransform, rtShell, shadowMatrix );")
 rep("LandscapeFragmentMain(\tfloat4 inTexCoord0 : TEXCOORD0,", "LandscapeFragmentMain(\t" + UNIFORMS + SHELL_UNIFORM + WIND_UNIFORM + "\t\t\t\t\t\tfloat4 inTexCoord0 : TEXCOORD0,")
 rep("\t// If the current pixel is outside the shadow map, then it's not in shadow\n\tif ( shadowPosWithDivide.x < 0",
-    "\t// A blade pixel reads the traced light of the ground behind it, which lies this much further\n"
-    "\t// along the line of sight\n"
-    "\tfloat rtShellDepth = abs( rtShell.w ) * rtShell.y / max( abs( dot( normalize( inNormal ), normalize( inPos ) ) ), 0.25f );\n"
+    "\t// A blade pixel takes the traced light of the ground at its own foot: the point this layer\n"
+    "\t// was pushed out from (inPos runs from the point to the eye, so the foot is at inPos + n h),\n"
+    "\t// found on screen through the projection (x/z and y/z change linearly across the screen).\n"
+    "\t// It used to read the ground behind it along the line of sight, at a distance guessed from\n"
+    "\t// a flat ground; where the guess missed the mask's distance check (slopes, grazing views,\n"
+    "\t// the coarse mask) the pixel fell back to full sun, which flickered lit inside shadows as\n"
+    "\t// the camera moved. Where the foot is hidden or off screen, the old way is kept.\n"
+    "\tfloat2 rtShellW = inWPos.xy;\n"
+    "\tfloat rtShellEye = length( inPos );\n"
+    "\tif ( rtShell.y > 0 && rtParams.x > 0.5f )\n\t{\n"
+    "\t\tfloat3 rtFoot = inPos + normalize( inNormal ) * ( abs( rtShell.w ) * rtShell.y );\n"
+    "\t\tfloat2 rtQ = inPos.xy / inPos.z;\n"
+    "\t\tfloat2 rtDq = float2( ddx( rtQ.x ), ddy( rtQ.y ) );\n"
+    "\t\tfloat2 rtK = float2( ddx( inWPos.x ), ddy( inWPos.y ) ) / ( sign( rtDq ) * max( abs( rtDq ), 1e-7f ) );\n"
+    "\t\tfloat2 rtFw = inWPos.xy + ( rtFoot.xy / rtFoot.z - rtQ ) * rtK;\n"
+    "\t\tif ( rtBlade.z > 0.5f && RtMaskHolds( rtMask, rtParams, rtParams2, rtFw, length( rtFoot ) ) > 0.5f )\n\t\t{\n"
+    "\t\t\trtShellW = rtFw;\n\t\t\trtShellEye = length( rtFoot );\n\t\t}\n"
+    "\t\telse\n"
+    "\t\t\trtShellEye += abs( rtShell.w ) * rtShell.y / max( abs( dot( normalize( inNormal ), normalize( inPos ) ) ), 0.25f );\n"
+    "\t}\n"
     + DECL + CALL_LS + ";\n"
     "\tif ( rtParams.x > 0.5f )\n\t{\n\t\t// Traced sun visibility replaces the shadow map\n\t\tfShadowScale = rtSun;\n\t}else\n"
     "\t// If the current pixel is outside the shadow map, then it's not in shadow\n\tif ( shadowPosWithDivide.x < 0")
@@ -805,6 +873,8 @@ rep("\t// Test for being in shadow before doing the lighting calculations\n",
     "\t// Test for being in shadow before doing the lighting calculations\n")
 rep("\tfloat4 texCol = tex2D( texture0, inTexCoord0.xy );\n    outCol = float4( saturate( baseCol * texCol.rgb + additiveCol ), texCol.a ) * inVertexColour;",
     "\tfloat4 texCol = tex2D( texture0, rtShellUv + rtUv - inTexCoord0.xy, ddx( inTexCoord0.xy ), ddy( inTexCoord0.xy ) );\n"
+    "\tif ( inTexCoord0.w > 0.5f )\t\t// wumrt moss decor: flowers, mushrooms, shells, vines in their vertex colours\n"
+    "\t\ttexCol = float4( 1, 1, 1, 1 );\n"
     "\ttexCol.rgb *= rtShellShade;\n"
     # ---- characters stream: backlit blades (rtBlade; off unless blade_glow > 0) ----
     "\t// Backlit blades (characters stream): with the sun behind the grass as seen from the\n"

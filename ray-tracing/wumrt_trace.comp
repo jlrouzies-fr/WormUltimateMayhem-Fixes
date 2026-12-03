@@ -71,6 +71,9 @@ uniform vec4 uReflect;                  // x = 1: trace what the sea mirrors, y 
 uniform mat4 uPrevVP;                   // last frame's view * projection
 uniform vec3 uPrevEye;
 uniform vec4 uCloud;                    // moss: cloud shadows: x = strength (0 = off), y = size of a cloud (world units), zw = drift (world units)
+// textures/perf (sun_probes): x = 1 or 2: where last frame's sun here was fully lit or fully
+// shadowed, that many probe rays decide when they agree with it (else the usual four, then all).
+uniform vec4 uSunCut;
 uniform vec4 uGiRate;                   // x = 1, 2 or 4: share of the pixel blocks that trace sky rays each frame is 1/x
 
 // ---- moss: cloud shadows ----------------------------------------------------------------
@@ -536,6 +539,28 @@ float visHit(ivec2 pix, vec3 o, vec3 d, out vec3 nWorld)
 
 // Whether last frame's accumulated indirect light covers the surface point p: the same test
 // the temporal pass makes (wumrt_temporal.comp). Only such pixels may skip their sky rays.
+// Last frame's (filtered) sun visibility at surface point p, if the four pixels around where p
+// was last frame that showed the same surface all agree on it to within 0.02; else -1.
+float prevSunUniform(vec3 p)
+{
+    vec4 clip = uPrevVP * vec4(p, 1.0);
+    if (clip.w <= 1e-4) return -1.0;
+    ivec2 size = imageSize(uPrevMask);
+    vec2 pp = (clip.xy / clip.w * 0.5 + 0.5) * vec2(size) - 0.5;
+    ivec2 base = ivec2(floor(pp));
+    float expect = length(p - uPrevEye), tol = 0.02 * expect + 0.3;
+    float lo = 2.0, hi = -1.0;
+    for (int j = 0; j < 2; j++)
+        for (int i = 0; i < 2; i++) {
+            ivec2 q = base + ivec2(i, j);
+            if (q.x < 0 || q.y < 0 || q.x >= size.x || q.y >= size.y) return -1.0;
+            vec4 pm = imageLoad(uPrevMask, q);
+            if (pm.w < 0.5 || abs(pm.y - expect) > tol) return -1.0;
+            lo = min(lo, pm.x); hi = max(hi, pm.x);
+        }
+    return hi - lo < 0.02 ? 0.5 * (lo + hi) : -1.0;
+}
+
 bool hasHistory(vec3 p)
 {
     vec4 clip = uPrevVP * vec4(p, 1.0);
@@ -646,11 +671,24 @@ void main()
             float phi = 6.2831853 * ign(vec2(pix) + uParams.z * 5.588238);
             int probes = min(samples, 4);
             float lit = 0.0;
+            // sun_probes: fewer probes first where last frame was all lit or all shadowed here.
+            int early = probes;
+            float hs = -1.0;
+            if (uSunCut.x > 0.5 && uSunCut.x < float(probes) && uGi.x > 0.5) {
+                // The stored sun includes the cloud shadows (they drift slowly): judge it without them.
+                hs = prevSunUniform(uEye + d * t);
+                if (hs >= 0.0) hs = min(hs / max(cloudLight(p), 0.05), 1.0);
+                if (hs >= 0.0 && (hs < 0.02 || hs > 0.98)) early = uSunCut.x > 1.5 ? 2 : 1;
+            }
             for (int s = samples - 1; s >= 0; s--) {
                 float r = uParams.y * sqrt((float(s) + 0.5) / float(samples));
                 float a = float(s) * 2.39996323 + phi;
                 vec3 sd = normalize(uSun + lu * (r * cos(a)) + lv * (r * sin(a)));
                 if (traceScene(p, sd, 1e30, true, unused) < 0.0) lit += 1.0;
+                if (early < probes && s == samples - early && ((lit == 0.0 && hs < 0.02) || (lit == float(early) && hs > 0.98))) {
+                    lit *= float(samples) / float(early);
+                    break;
+                }
                 if (s == samples - probes && (lit == 0.0 || lit == float(probes))) {
                     lit *= float(samples) / float(probes);
                     break;
