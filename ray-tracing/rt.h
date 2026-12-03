@@ -134,6 +134,7 @@ void rt_set_gpu_profile(int on);
 /* 2: sky and bounce rays at a quarter of the pixels, filled in along surfaces; 1: every pixel */
 void rt_set_gi_res(int res);
 void rt_set_clouds(float strength, float size, float speed);   /* moss: cloud shadows (strength 0 = off) */
+void rt_set_glasses_fix(int on);   /* worms' glasses and eye whites: a soft varnish instead of a mirror */
 void rt_set_hold(int on);   /* hold_drift: the cloud shadows stop where they are (for comparisons) */
 /* Trace what the sea mirrors, for the water shader; strength scales how reflective it is. */
 void rt_set_reflections(int on, float strength);

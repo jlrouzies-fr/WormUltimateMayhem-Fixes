@@ -313,6 +313,7 @@ static struct {
     GLint u_sun_col, u_sky_gain, u_fallback, u_gi, u_prev_vp, u_prev_eye, u_albedo, u_sky_atlas, u_sky_tint;
     GLint u_gi_rate;
     int hold; double held_drift;                    /* hold_drift (rt_set_hold) */
+    int glasses_fix;                                /* glasses_fix (rt_set_glasses_fix) */
     GLint u_cloud; float cloud[3];                 /* moss: cloud shadows: strength, size, speed (rt_set_clouds) */
     int sun_probes; GLint u_sun_cut;                /* textures: fewer sun probes where history is uniform (rt_set_sun_probes) */
     int gpu_profile;                                /* textures: GPU time per pass (rt_set_gpu_profile) */
@@ -648,7 +649,7 @@ static void load_characters(void)
         u32 h;
         if (sscanf(line, " %8x %15[a-z]", &h, kind) != 2) continue;
         char_tex[n_chars].hash = h;
-        char_tex[n_chars].kind = !strcmp(kind, "skin") ? 1 : !strcmp(kind, "face") ? 2 : !strcmp(kind, "eye") ? 3 : !strcmp(kind, "foliage") ? 4 : !strcmp(kind, "accessory") ? 5 : !strcmp(kind, "hair") ? 6 : 0;
+        char_tex[n_chars].kind = !strcmp(kind, "skin") ? 1 : !strcmp(kind, "face") ? 2 : !strcmp(kind, "eye") ? 3 : !strcmp(kind, "foliage") ? 4 : !strcmp(kind, "accessory") ? 5 : !strcmp(kind, "hair") ? 6 : !strcmp(kind, "glasses") ? 7 : 0;
         if (char_tex[n_chars].kind) n_chars++;
     }
     fclose(f);
@@ -707,12 +708,18 @@ static void layer_material_reset(u32 layer, u32 hash)
 {
     struct layer_mat *m = &mats[layer];
     u32 i;
+    int glasses;
     if (!overrides_loaded) { load_overrides(); load_surfaces(); load_characters(); }
     memset(m, 0, sizeof *m);
     m->rough = 1.0f;
     m->hash = hash;
     for (i = 0; i < n_chars; i++)
         if (char_tex[i].hash == hash) { m->chr = char_tex[i].kind; break; }
+    /* glasses (a worm's lenses, star frames, eye whites; wumrt_materials.ini lists them as mirror
+       glass or glossy plastic, which mirrors the sky over the face): with glasses_fix an accessory
+       with a soft varnish; without it, as before (not a character texture) */
+    glasses = m->chr == 7;
+    if (glasses) m->chr = R.glasses_fix ? 5 : 0;
     for (i = 0; i < n_surfaces; i++)
         if (surfaces[i].hash == hash) {
             m->kind = surfaces[i].kind;
@@ -728,6 +735,12 @@ static void layer_material_reset(u32 layer, u32 hash)
             m->from_file = 1;
             break;
         }
+    if (glasses && R.glasses_fix) {
+        if (m->rough < 0.35f) m->rough = 0.35f;
+        if (m->refl > 0.2f) m->refl = 0.2f;
+        if (m->coat > 0.4f) m->coat = 0.4f;
+        m->from_file = 1;
+    }
     mats_dirty = 1;
 }
 
@@ -3691,6 +3704,16 @@ void rt_set_denoise(int passes)
 
 /* moss: cloud shadows over everything the sun lights: strength 0..1 (0 = off), size of a cloud
    in world units, drift speed in world units a second. */
+/* characters: worms' glasses and eye whites (wumrt_characters.ini "glasses") as an accessory with a
+   soft varnish (1) or as listed in wumrt_materials.ini (0) */
+void rt_set_glasses_fix(int on)
+{
+    u32 i;
+    if (on == R.glasses_fix) return;
+    R.glasses_fix = on;
+    for (i = 2; i < LY.used; i++) layer_material_reset(i, mats[i].hash);
+}
+
 void rt_set_hold(int on)
 {
     if (!on) R.held_drift = -1;

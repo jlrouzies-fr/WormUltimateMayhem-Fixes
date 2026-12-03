@@ -214,6 +214,8 @@ skin_translucency = 1 # worms: warm light through thin parts, traced (0 = off, t
 skin_depth = 4  # world units of worm that let 1/e of that light through (a worm is about 10 across)
 rim_light = 1   # worms: soft rim of sky or back light along their outline (0 = off, the default)
 catchlights = 1 # worms: the glint painted in their pupils shown at full brightness (0 = off, the default)
+glasses_fix = 0 # worms' glasses and eye whites (wumrt_characters.ini "glasses", listed as mirror glass / glossy plastic): 1 = an accessory with a soft varnish, so the face behind them stops mirroring the sky (0 = off, the default)
+skin_terminator = 0  # worms' skin: a broad warm-red band where it turns away from the sun, as film skin does (0 = off, the default; 1 = normal, up to 3)
 hair_sheen = 0  # worms' hair (wumrt_characters.ini "hair"): a broad anisotropic band of sun and sky and a stronger rim, so an afro reads as hair (0 = off, the default; 1 = normal, up to 3)
 contact_shadow = 2   # worms: soft dark patch where they touch the ground (0 = off, the default; 2 judged good; < 0 = debug view)
 contact_reach = 20   # how close, in world units
