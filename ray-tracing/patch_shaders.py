@@ -1069,23 +1069,33 @@ void RtShore( float4 sx, float4 sy, float4 sz, float4 s1, float4 s2, float3 pos,
 	// on walls the spray reaches higher
 	float rock = saturate( ( 0.65f - up ) * 3 );
 	wet = max( wet, rock * saturate( ( wetTop + 3.0f - h ) / 2.0f ) );
+	// under the sea plane the game's see-through sea shows the seabed: leave the sea's own colour there
+	wet *= saturate( ( h + 0.5f ) / 0.8f );
 	float k = saturate( s1.y );
 	if ( s1.y > 0 )
 		tex = lerp( tex, pow( max( tex, 0 ), 1.6f ) * 0.8f, wet * k );
 	// Foam line riding the swash: a thin, broken band just above the moving waterline
 	float foam = 0;
-	if ( s1.z > 0 )
+	// Foam: chunky clumps washed up where the sea meets a BEACH (shallow slope); none on cliffs and steep
+	// banks, where a height band is only a thin stroke on screen and read as an outline round the island
+	float beach = smoothstep( 0.80f, 0.94f, up );         // full below ~20 degrees, gone by ~37
+	if ( s1.z > 0 && beach > 0 )
 	{
-		float edge = h - swash;
-		float bandF = saturate( 1 - abs( edge - 0.6f ) / 1.1f );
-		float brk = RtShoreNoise( w * 0.1f + float2( t * 0.15f, -t * 0.1f ) );
-		foam = smoothstep( 0.35f, 0.6f, bandF * ( 0.55f + 0.7f * brk ) );
-		// a second, fainter line left behind where the last wave reached
-		float back = saturate( 1 - abs( h - 2.2f - 0.8f * nz ) / 0.5f ) * saturate( brk * 2 - 0.9f );
-		foam = max( foam, back * 0.55f ) * saturate( s1.z );
+		// measured ALONG the ground, in units from the waterline: the same look on any beach slope, and the
+		// swash moves it only -1..+2 units, so it stays by the game's visible water edge
+		float tanS = sqrt( saturate( 1 - up * up ) ) / max( up, 0.2f );
+		float d = h / max( tanS, 0.04f ) - 0.8f * swash;
+		// how far up the beach the clumps reach changes slowly along the shore (2.5 to 8.5 units)
+		float reach = 2.5f + 6.0f * RtShoreNoise( w * 0.05f + 17.0f );
+		// 1 at the waterline, fading up the beach; ends 1.5 units into the water
+		float grad = saturate( 1 - d / reach ) * smoothstep( -1.5f, 0.0f, d );
+		// big soft blobs (~7 units) drifting slowly; a toon cut gives clean clump outlines, about 1/3 gaps
+		float blob = RtShoreNoise( w * 0.14f + float2( t * 0.12f, -t * 0.08f ) );
+		foam = smoothstep( 0.45f, 0.58f, grad * 1.1f * blob );
+		foam *= ( 0.55f + 0.45f * grad ) * beach * saturate( s1.z );   // fades towards the land
 		tex = lerp( tex, float3( 0.95f, 0.97f, 1.0f ), foam );
 		// foam is bright even in shade (it scatters the sky and the sun through itself)
-		add += foam * ( amb * 0.9f + sunCol * 0.25f );
+		add += foam * ( amb * 0.8f + sunCol * 0.2f );
 	}
 	float3 hv = normalize( l + v );
 	float fres = 1 - saturate( dot( ng, v ) );
@@ -1093,7 +1103,9 @@ void RtShore( float4 sx, float4 sy, float4 sz, float4 s1, float4 s2, float3 pos,
 	// Soft reflection on wet flat ground: the sky (traced sky light) and a broad sun highlight
 	if ( s1.w > 0 )
 	{
-		float g = wet * ( 1 - rock ) * ( 1 - foam ) * saturate( s1.w );
+		// not on grass (green-dominant colour): wet grass turned milky
+		float grassy = saturate( ( tex.g - max( tex.r, tex.b ) ) * 8.0f );
+		float g = wet * ( 1 - rock ) * ( 1 - foam ) * ( 1 - grassy ) * saturate( s1.w );
 		add += g * ( fres * amb * 1.6f + sunCol * sun * 0.6f * pow( saturate( dot( ng, hv ) ), 60.0f ) );
 	}
 	// Sheen on wet rock: a tighter highlight that follows the rock's bumps
