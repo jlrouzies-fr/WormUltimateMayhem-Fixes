@@ -137,7 +137,7 @@ float RtLight( sampler2D rtMask, sampler2D rtBounce, sampler2D rtRefl, float4 rt
 				r = bestM;
 				bounce = tex2D( rtBounce, bestTc ).xyz;
 				spec = tex2D( rtRefl, bestTc ).xyz;
-				valid = 1;
+				valid = 2;		// 2 = from the fallback (light_edge = 2 shows it)
 			}
 		}
 	}
@@ -148,6 +148,13 @@ float RtLight( sampler2D rtMask, sampler2D rtBounce, sampler2D rtRefl, float4 rt
 	}
 	else
 		ambient = ambientCol * lerp( 1, r.z, rtParams2.w ) + diffuseCol * bounce * rtParams.w;
+	if ( rtParams2.x > 2.5f )		// textures: light_edge = 2, debug colours
+	{
+		if ( valid < 0.5f )
+			ambient = float3( 4, 0, 4 );		// magenta: no mask pixel matched, the game's own light
+		else if ( valid > 1.5f )
+			ambient = float3( 0, 4, 4 );		// cyan: the nearest-depth fallback
+	}
 	return r.x;
 }
 
@@ -471,9 +478,9 @@ float RtShell( float4 rtShell, float4 rtWind, float upY, float2 texUv, float3 po
 	if ( t > 0 && smoothOn > 0.5f )
 	{
 		// moss shell_smooth: near the camera a sixth of a cell is many pixels (blocky steps on the blade
-		// outlines): the noise cell is kept at about 1.5 px or less, a dithered soft edge between layers
-		float jg = 6 * exp2( max( ceil( log2( max( 1 / max( perPixel, 1e-6f ), 1e-6f ) / 9 ) ), 0 ) );
-		t = saturate( t + ( RtShellHash( fmod( floor( g0 ), 64 ) * jg + floor( frac( g0 ) * jg ) + 91 ).x - 0.5f ) * 0.06f );
+		// outlines): the noise fades out where a cell is big on screen (none over 60 px a cell)
+		float jAmp = saturate( ( 60 - 1 / max( perPixel, 1e-6f ) ) / 40 );
+		t = saturate( t + ( RtShellHash( floor( g0 * 6 ) + 91 ).x - 0.5f ) * 0.06f * jAmp );
 	}
 	else if ( t > 0 )
 		t = saturate( t + ( RtShellHash( floor( g0 * 6 ) + 91 ).x - 0.5f ) * 0.06f );
@@ -912,6 +919,9 @@ rep("\tadditiveCol = globalSpecular * materialSpecularCol * specular;\n",
 rep("HeightMapFragmentMain(\tfloat4 inTexCoord0 : TEXCOORD0,", "HeightMapFragmentMain(\t" + UNIFORMS + SHELL_UNIFORM + WIND_UNIFORM + "\t\t\t\t\t\tfloat4 inTexCoord0 : TEXCOORD0,")
 rep("\tLandscapeFragmentMain( inTexCoord0, inPos, inNormal,",
     "\tLandscapeFragmentMain( inWPos, rtMask, rtBounce, rtRefl, rtParams, rtParams2, rtNormal, rtParams3, rtRelief, rtShell, rtWind, rtBlade, inTexCoord0, inPos, inNormal,")
+# moss: heightmap terrain passes a white vertex colour; decor (scatter draws, w > 0.5) keeps its own
+rep(" inLightVector, float4(1,1,1,inVertexColour.a), inShadowPos,",
+    " inLightVector, inTexCoord0.w > 0.5f ? inVertexColour : float4(1,1,1,inVertexColour.a), inShadowPos,")
 rep("\tfloat3 n = normalize( inNormal );\n",
     "\tfloat rtReliefShadow;\n"
     "\tfloat2 rtUv = RtRelief( rtNormal, inTexCoord0.xy, inNormal, inPos, -inLightVector, rtRelief, rtReliefShadow );\n"
@@ -959,7 +969,42 @@ p.write_text(s, encoding="latin1", newline="")
 # blue, a soft chunky foam band rolls in where the water is shallow (shores, around rocks), and
 # the sun leaves bright glints on the ripples for the film post's bloom. The game's own water
 # brightness scales it all, so night levels stay dark. Fixed-size loops only.
-WATER_STYLE = r"""// wumrt: stylised sea (water_style)
+WATER_STYLE = r"""// textures (refl_linear = 1): the sea's mirrored light from the 4 nearest reflection texels that
+// show the sea, blended by distance; a (sea visible + water depth) from the nearest of them, unblended.
+// texel = size of one reflection texel in screen uv.
+float4 RtReflSmooth( sampler2D rtRefl, float2 uv, float2 texel )
+{
+	float2 st = uv / texel - 0.5f;
+	float2 b = floor( st );
+	float2 f = st - b;
+	float4 nearest = float4( 0, 0, 0, 0 );
+	float bestW = -1;
+	float3 sum = float3( 0, 0, 0 );
+	float ws = 0;
+	for ( int j = 0; j < 2; j++ )
+	{
+		for ( int i = 0; i < 2; i++ )
+		{
+			float4 t = tex2D( rtRefl, ( b + float2( i, j ) + 0.5f ) * texel );
+			float w = ( i == 0 ? 1 - f.x : f.x ) * ( j == 0 ? 1 - f.y : f.y );
+			if ( t.a > 0.5f )
+			{
+				sum += t.rgb * w;
+				ws += w;
+				if ( w > bestW )
+				{
+					bestW = w;
+					nearest = t;
+				}
+			}
+		}
+	}
+	if ( ws > 0 )
+		return float4( sum / ws, nearest.a );
+	return tex2D( rtRefl, uv );
+}
+
+// wumrt: stylised sea (water_style)
 float4 RtWaterStyle( float4 rtWater, float4 rtR, float4 rtR0, float fres, float3 game, float3 nm,
                      float3 eye, float2 uv, float time, sampler2D nmap )
 {
@@ -1231,8 +1276,16 @@ if p.exists():
         "\tfloat3 rtCol = vDiffuse + vSphericalDiffuse;\n\tfloat rtA = nearOpacity;\n"
         "\tif ( rtParams.x > 0.5f )\n\t{\n"
         "\t\tfloat2 rtUv = inWPos.xy * rtParams.yz;\n"
-        "\t\tfloat4 rtR = tex2D( rtRefl, rtUv + vCombinedNormalMap.xy * 0.02f );\n"
-        "\t\tif ( rtR.a < 0.5f )\n\t\t\trtR = tex2D( rtRefl, rtUv );\n"
+        "\t\tfloat4 rtR;\n"
+        "\t\tif ( rtParams.x > 1.5f )\n\t\t{\n"
+        "\t\t\t// textures (refl_linear = 1): x = 2 + reflection size / view size\n"
+        "\t\t\tfloat2 rtTx = rtParams.yz / max( rtParams.x - 2.0f, 0.01f );\n"
+        "\t\t\trtR = RtReflSmooth( rtRefl, rtUv + vCombinedNormalMap.xy * 0.02f, rtTx );\n"
+        "\t\t\tif ( rtR.a < 0.5f )\n\t\t\t\trtR = RtReflSmooth( rtRefl, rtUv, rtTx );\n"
+        "\t\t}\n\t\telse\n\t\t{\n"
+        "\t\t\trtR = tex2D( rtRefl, rtUv + vCombinedNormalMap.xy * 0.02f );\n"
+        "\t\t\tif ( rtR.a < 0.5f )\n\t\t\t\trtR = tex2D( rtRefl, rtUv );\n"
+        "\t\t}\n"
         "\t\tif ( rtR.a > 0.5f )\n\t\t{\n"
         "\t\t\t// More mirror-like the flatter the view (Fresnel)\n"
         "\t\t\tfloat rtF = 1 - saturate( dot( -inEyeVec, inNormal ) );\n"

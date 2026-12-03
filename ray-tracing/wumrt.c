@@ -95,7 +95,7 @@ static HWND game_hwnd;
 static void settings_poll(void);
 static u32 freecam_command(u32 mode);
 static u32 frame_cap;
-static int light_edge_on, ini_light_edge, ini_refl_linear;   /* textures: light_edge (RtLight edge-aware coarse mask) */
+static int light_edge_on, ini_light_edge, ini_refl_linear, refl_smooth_on;   /* textures: light_edge (RtLight edge-aware coarse mask) */
 static u32 *frame_cap_kept;         /* the loader keeps it across core reloads */
 
 static void logmsg(const char *fmt, ...)
@@ -1420,10 +1420,11 @@ static void before_draw(u32 kind, GLenum mode, u32 first, u32 count, GLenum ityp
         if (vp->water && FC->on) fc_water(vp);
         if (vp->water && fp && fp->p_rt_refl && fp->p_rt_params) {
             /* The sea: give its shader what the tracer saw mirrored in it. */
-            float info[3] = { 0, 0, 0 };
+            float info[4] = { 0, 0, 0, 1 };
             GLuint rtex = rt_water_reflection(info);
             if (rtex || fp->refl_last) {
-                real_cgGLSetParameter4f(fp->p_rt_params, rtex ? 1.0f : 0.0f, info[0], info[1], info[2]);
+                real_cgGLSetParameter4f(fp->p_rt_params, rtex ? (refl_smooth_on && info[3] < 0.999f ? 2.0f + info[3] : 1.0f) : 0.0f,
+                                        info[0], info[1], info[2]);   /* textures: x = 2 + ratio: smooth sea lookup */
                 if (fp->p_rt_water) {
                     float s[3];
                     rt_water_sun(s);
@@ -1520,7 +1521,7 @@ static void before_draw(u32 kind, GLenum mode, u32 first, u32 count, GLenum ityp
             fp->p_rt_params, 1.0f, inv[0], inv[1], msize[3]);
         if (fp->p_rt_params2)
             real_cgGLSetParameter4f(
-                fp->p_rt_params2, msize[0] * inv[0] < 0.999f ? (light_edge_on ? 2.0f : 1.0f) : 0.0f, msize[0], msize[1], msize[2]);
+                fp->p_rt_params2, msize[0] * inv[0] < 0.999f ? (light_edge_on >= 2 ? 3.0f : light_edge_on ? 2.0f : 1.0f) : 0.0f, msize[0], msize[1], msize[2]);
         if (fp->p_rt_char) {
             /* rtChar = (what this draw is on the worms: 0 nothing, 1 skin, 2 skin holding the eyes,
                3 an eye; light wrap; rim light; light through thin parts), rtChar2 = (catchlight
@@ -2306,7 +2307,8 @@ static void read_settings(void)
     rt_set_gi(gi, gi_sky, gi_bounce, gi_tint);
     rt_set_gi_rate(gi_rate, gi_far);
     rt_set_sun_probe_n(ini_sun_probe_n);
-    light_edge_on = ini_light_edge != 0; ini_light_edge = 0;
+    light_edge_on = ini_light_edge; ini_light_edge = 0;
+    refl_smooth_on = ini_refl_linear == 1;
     rt_set_refl_linear(ini_refl_linear); ini_refl_linear = 0;
     rt_set_sun_probe_guard(ini_sun_probe_guard); ini_sun_probe_guard = 0;
     rt_set_gi_reach(ini_gi_reach); ini_gi_reach = 0;

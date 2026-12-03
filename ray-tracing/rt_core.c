@@ -1055,6 +1055,7 @@ int rt_shell(u32 tex, float *out)
             u32 k;
             match++;
             for (k = 0; k < MAX_LAYERS; k++) mats[k].terrain_logged = 0;
+            life_new_match();       /* fx-light: scorch marks belong to one match */
             rt_log("rt: terrain: match %u starts (frame %u, after %u frames / %.1f s without terrain)",
                    match, R.frame, match > 1 ? R.frame - last_frame : 0, match > 1 ? (now - last_us) * 1e-6 : 0.0);
         }
@@ -3748,14 +3749,15 @@ GLuint rt_water_reflection(float *info)
     struct cam *c = &R.cams[R.last_cam < MAX_CAMS ? R.last_cam : 0];
     if (!R.enabled || !R.reflect || R.last_cam_frame != R.frame || !c->ok || !c->has_refl || !c->refl) return 0;
     info[0] = 1.0f / (float)c->vw; info[1] = 1.0f / (float)c->vh; info[2] = R.reflect_strength;
-    if (c->refl_lin != R.refl_linear) {   /* textures: refl_linear */
+    info[3] = c->vw ? (float)c->w / (float)c->vw : 1.0f;     /* reflection size / view size */
+    if (c->refl_lin != (R.refl_linear == 2)) {   /* textures: refl_linear = 2: hardware bilinear (run 9) */
         GLint prev = 0;
         glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev);
         glBindTexture(GL_TEXTURE_2D, c->refl);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, R.refl_linear ? GL_LINEAR : GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, R.refl_linear ? GL_LINEAR : GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, R.refl_linear == 2 ? GL_LINEAR : GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, R.refl_linear == 2 ? GL_LINEAR : GL_NEAREST);
         glBindTexture(GL_TEXTURE_2D, (GLuint)prev);
-        c->refl_lin = R.refl_linear;
+        c->refl_lin = R.refl_linear == 2;
     }
     return c->refl;
 }
@@ -3922,7 +3924,7 @@ void rt_set_gpu_profile(int on)
 
 void rt_set_refl_linear(int on)
 {
-    R.refl_linear = on != 0;
+    R.refl_linear = on >= 2 ? 2 : on > 0 ? 1 : 0;
 }
 
 void rt_set_sun_probe_guard(int on)
