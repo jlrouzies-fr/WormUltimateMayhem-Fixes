@@ -197,11 +197,9 @@ shell_shadow = 0      # 1 = the blades shade each other and the ground from the 
 grass_wind = 0        # wind sway of the shells and the border tufts (0 = still, 1 = gentle)
 grass_patches = 0     # painted colour patches over the grass (0 = one flat green, 1 = full)
 moss_rock = 0         # short moss cushions on up-facing rock (0 = off)
-shell_skip_alpha = 0  # 1 = no shell layers on alpha-tested or blended terrain draws (stops a square of blades on foliage cards; main's ini sets 1)
 cloud_shadows = 0     # soft drifting cloud shadows, strength 0..1 (0 = off)
 cloud_scale = 160     # size of a cloud, world units
 cloud_speed = 6       # drift, world units a second
-hold_drift = 0        # 1 = cloud shadows, wind and auto exposure stay as they are (for comparisons)
 frame_timer = 0 # 1 = log the GPU time per frame every 60 frames (timestamp queries)
 skin_wrap = 1   # worms: sunlight wraps past the shadow line, skin in shade stays warm (0 = off, the default)
 skin_translucency = 1 # worms: warm light through thin parts, traced (0 = off, the default; < 0 = debug view)
@@ -1554,17 +1552,6 @@ run, so how the band looks on real cuts is not verified yet.
   pixel with the game's flat light. Compiles and runs; it did not visibly change the test view.
 - **Settings changed for the user:** `water_style = 0` (they prefer the game's light blue sea)
   and `scatter = 0` (the small dark stones read as black specks on sand).
-- **Hair at low tracing resolution: the mottling was drift, not the mask.** With `scale = 0.25`
-  a worm's afro looked mottled in a `bisect_view.py` sheet (`out/bis_q.png`). But cloud shadows
-  keep drifting while the game is paused, and the auto exposure follows them, so the same view
-  at the same settings changed between tiles shot seconds apart: `captures/coarse_afro_drift.png`
-  (scale 1 against scale 1 half a minute later differs as much as scale 1 against 0.25). Held
-  still, the afro at 0.25 matches scale 1 (RMS 1.6 to 2.0 of 255, against 1.1 for scale 1 against
-  itself; the same blotchiness and frame-to-frame flicker): `captures/coarse_afro_settled.png`.
-  `bisect_view.py` now shoots every tile with cloud shadows and auto exposure off (`--control`
-  repeats the first tile at the end). `hold_drift = 1` is the other way to hold the light still:
-  cloud shadows and the wind stop where they are and the auto exposure keeps its current value,
-  so a comparison keeps the look the game has.
 - **Still open: hair.** A first reading blamed the tracing resolution: at `scale = 0.25` the afro
   looked mottled next to `scale = 1` (`out/bis_q.png`). That comparison was confounded and the
   conclusion is withdrawn. While the game is paused, cloud shadows keep drifting and the auto

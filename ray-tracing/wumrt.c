@@ -174,10 +174,6 @@ static float water_style;   /* stylised sea in water.cg: depth colour, shore foa
    waves, soft reflection on the wet band, sheen on wet rock, caustics on the shallow seabed. */
 static float shore_wet, shore_foam, shore_gloss, shore_sheen, caustics;
 static float wind_time(void);
-/* hold_drift = 1: everything that moves with the clock while the game is paused (cloud shadows,
-   wind on the grass and the shore, the auto exposure) stays as it is, so shots taken one after
-   another differ only by the settings changed between them (bisect_view.py turns it on). */
-static int hold_drift;
 static int n_rt_param_handles;
 static void *(__cdecl *real_cgGetFirstParameter)(void *, int);
 static void *(__cdecl *real_cgGetNextParameter)(void *);
@@ -1545,7 +1541,6 @@ static float grass_wind;                 /* wind sway of shells and border tufts
 static float blade_glow, blade_tip;      /* backlit blades (characters stream): glow, tip highlight */
 static float grass_patches;              /* painted colour patches over the grass (0 = none) */
 static float moss_rock_on;               /* moss: moss on rock tops, strength (0 = off) */
-static int shell_skip_alpha;             /* moss: 1 = no shell layers on alpha-tested or blended terrain draws (foliage cards) */
 
 /* Seconds, for the wind: wrapped every 2000 pi seconds (about 1.7 hours) so the shaders' sines
    keep their precision. */
@@ -1556,13 +1551,7 @@ static float wind_time(void)
     QueryPerformanceCounter(&c);
     QueryPerformanceFrequency(&f);
     t = (double)c.QuadPart / (double)f.QuadPart;
-    {
-        static float held = -1;
-        float w = (float)(t - floor(t / 6283.1853) * 6283.1853);
-        if (hold_drift && held >= 0) return held;
-        held = w;
-        return w;
-    }
+    return (float)(t - floor(t / 6283.1853) * 6283.1853);
 }
 static double shell_cpu_us;             /* time spent in draw_shells this frame */
 static u32 shell_draws, shell_verts, shell_draws_last, shell_verts_last, shell_draws_frame;
@@ -1578,7 +1567,7 @@ static void draw_shells(u32 kind, GLenum mode, u32 first, u32 start, u32 end, u3
     LARGE_INTEGER t0, t1, freq;
     if (!vp || !fp || !vp->landscape || !vp->p_rt_shell || !fp->p_rt_shell) return;
     if (post_wants_terrain()) post_note_terrain(rt_terrain_hash(fp->tex0));   /* grade.c: which level */
-    if (n <= 0 || (shell_skip_alpha && (gs.alpha_test || gs.blend)) || !(smode = rt_shell(fp->tex0, sh))) {
+    if (n <= 0 || !(smode = rt_shell(fp->tex0, sh))) {
         if (fp->shell_on) {
             real_cgGLSetParameter4f(fp->p_rt_shell, 0, 0, 0, 0);
             update(fp->h);
@@ -2031,14 +2020,13 @@ static void read_settings(void)
     float gi_res_fill = 0.25f;
     char word[16];
     float cl_strength = 0, cl_scale = 160.0f, cl_speed = 6.0f;      /* moss: cloud shadows */
-    int hold = 0;                                                   /* hold_drift */
     float gi_far = 0.0f;
     float spec_strength = 1.0f, bump = 0.0f, clearcoat = 0.0f;
     int smooth = 1, shells = 0, ftimer = 0, hud = 0;
     float wstyle = 0, sh5[5] = { 0, 0, 0, 0, 0 };
     float sh_height = 3.5f, sh_density = 0.3f, sh_width = 0.45f;
     int sh_shadow = 0;
-    float gr_wind = 0, gr_patches = 0, mr = 0, sh_skip = 0;
+    float gr_wind = 0, gr_patches = 0, mr = 0;
     int scatter = 0;
     float sc_density = 1.0f, sc_size = 1.0f;
     float sk_wrap = 0, sk_trans = 0, sk_depth = 4.0f, sk_rim = 0, sk_catch = 0, sk_contact = 0, sk_reach = 20.0f;
@@ -2058,7 +2046,6 @@ static void read_settings(void)
     while (fgets(line, sizeof line, f)) {
         if (sscanf(line, " primary = %15[a-z]", word) == 1) { primary = !strcmp(word, "depth"); continue; }
         if (sscanf(line, " %31[A-Za-z_] = %f", name, &v) != 2) continue;
-        if (!strcmp(name, "hold_drift")) hold = v != 0;     /* (post.c reads it too) */
         if (post_setting(name, v)) continue;
         if (!strcmp(name, "rt")) on = v != 0;
         else if (!strncmp(name, "fx", 2)) fx_setting(name, v);
@@ -2105,7 +2092,6 @@ static void read_settings(void)
         else if (!strcmp(name, "blade_tip")) blade_tip = v;
         else if (!strcmp(name, "grass_patches")) gr_patches = v;
         else if (!strcmp(name, "moss_rock")) mr = v;
-        else if (!strcmp(name, "shell_skip_alpha")) sh_skip = v;
         else if (!strcmp(name, "frame_timer")) ftimer = v != 0;
         else if (!strcmp(name, "hide_hud")) hud = (int)v;
         else if (!strcmp(name, "water_style")) wstyle = v;
@@ -2154,8 +2140,6 @@ static void read_settings(void)
     rt_set_gi_res(gi_res, gi_res_fill);
     rt_set_primary(primary);
     rt_set_clouds(cl_strength, cl_scale, cl_speed);
-    rt_set_hold(hold);
-    hold_drift = hold;
     rt_set_reflections(refl, refl_strength);
     rt_set_denoise(denoise);
     rt_set_specular(spec, spec_strength);
@@ -2170,7 +2154,6 @@ static void read_settings(void)
     grass_wind = gr_wind;
     grass_patches = gr_patches;
     moss_rock_on = mr;
-    shell_skip_alpha = sh_skip != 0;
     rt_set_moss_rock(mr);
     frame_timer_on = ftimer;
     if (hud != hide_hud) hud_logged = 0;
