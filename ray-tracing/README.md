@@ -197,7 +197,6 @@ shell_shadow = 0      # 1 = the blades shade each other and the ground from the 
 grass_wind = 0        # wind sway of the shells and the border tufts (0 = still, 1 = gentle)
 grass_patches = 0     # painted colour patches over the grass (0 = one flat green, 1 = full)
 moss_rock = 0         # short moss cushions on up-facing rock (0 = off)
-shell_skip_alpha = 0  # 1 = no shell layers on alpha-tested or blended terrain draws (stops a square of blades on foliage cards; main's ini sets 1)
 shell_foot = 0        # 1 = a blade takes the traced light at its own foot (meant to stop shadows flickering on the grass)
 cloud_shadows = 0     # soft drifting cloud shadows, strength 0..1 (0 = off)
 cloud_scale = 160     # size of a cloud, world units
