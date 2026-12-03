@@ -131,6 +131,8 @@ void rt_set_gi_rate(int rate, float far_dist);
 void rt_set_sun_probe_n(int n);
 /* textures: sun_probe_guard = 1: sun_probe_n's shortcut only where last frame's sun was uniform. 0 = off. */
 void rt_set_sun_probe_guard(int on);
+/* textures: refl_linear = 1: the sea's reflection texture is filtered bilinearly (smooth at scale < 1). 0 = off. */
+void rt_set_refl_linear(int on);
 /* textures: gi_reach = R: sky rays in GI mode stop at R world units (farther = open sky). 0 = unlimited. */
 void rt_set_gi_reach(float reach);
 /* textures: sun_probes = 1 or 2: where last frame's sun at the same surface was all lit or all

@@ -318,6 +318,7 @@ static struct {
     int sun_probes; GLint u_sun_cut;                /* textures: fewer sun probes where history is uniform (rt_set_sun_probes) */
     int gpu_profile;                                /* textures: GPU time per pass (rt_set_gpu_profile) */
     GLuint pq[6]; u32 pq_issued; int pq_pending; double pq_sum[6]; int pq_n;
+    int refl_linear;                                /* textures: the sea's reflection filtered bilinearly (rt_set_refl_linear) */
     int sun_probe_guard; float gi_reach;            /* textures: rt_set_sun_probe_guard, rt_set_gi_reach */
     int sun_probe_n; GLint u_sun_n;                 /* textures: sun probe rays (rt_set_sun_probe_n) */
     int gi_rate; float gi_far;                      /* cheaper indirect light: see rt_set_gi_rate */
@@ -333,6 +334,7 @@ static struct {
         float view[16], proj[16];
         GLuint raw, sky, mask[2], bounce[2], out, out_bounce;   /* mask/bounce: this frame's and last frame's */
         GLuint acc[2], mom[2];      /* accumulated over time, unfiltered: sky/indirect light; its moments, sun, frame count */
+        int refl_lin;               /* textures: filter currently set on refl (1 = linear) */
         GLuint tmp[2], refl;        /* filter passes' scratch; what the sea mirrors */
         int has_refl, tex_bound;
         u32 w, h, vw, vh;
@@ -2974,6 +2976,7 @@ static int ensure_mask(struct cam *c, u32 w, u32 h)
        texture less per camera. */
     c->sky = c->tmp[1];
     c->refl = make_texture(GL_RGBA16F, w, h);
+    c->refl_lin = 0;                    /* made with nearest filtering */
     c->hist_frame = 0xfffffff0u;        /* nothing to accumulate from yet */
     glBindTexture(GL_TEXTURE_2D, (GLuint)prev);
     c->w = w; c->h = h;
@@ -3745,6 +3748,15 @@ GLuint rt_water_reflection(float *info)
     struct cam *c = &R.cams[R.last_cam < MAX_CAMS ? R.last_cam : 0];
     if (!R.enabled || !R.reflect || R.last_cam_frame != R.frame || !c->ok || !c->has_refl || !c->refl) return 0;
     info[0] = 1.0f / (float)c->vw; info[1] = 1.0f / (float)c->vh; info[2] = R.reflect_strength;
+    if (c->refl_lin != R.refl_linear) {   /* textures: refl_linear */
+        GLint prev = 0;
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev);
+        glBindTexture(GL_TEXTURE_2D, c->refl);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, R.refl_linear ? GL_LINEAR : GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, R.refl_linear ? GL_LINEAR : GL_NEAREST);
+        glBindTexture(GL_TEXTURE_2D, (GLuint)prev);
+        c->refl_lin = R.refl_linear;
+    }
     return c->refl;
 }
 
@@ -3906,6 +3918,11 @@ void rt_set_gpu_profile(int on)
 {
     if (!on) R.pq_pending = 0;
     R.gpu_profile = on != 0;
+}
+
+void rt_set_refl_linear(int on)
+{
+    R.refl_linear = on != 0;
 }
 
 void rt_set_sun_probe_guard(int on)

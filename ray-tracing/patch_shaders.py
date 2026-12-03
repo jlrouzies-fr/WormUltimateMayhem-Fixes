@@ -88,7 +88,7 @@ float RtLight( sampler2D rtMask, sampler2D rtBounce, sampler2D rtRefl, float4 rt
 					float expect = dot( slope, tc / rtParams.yz - wpos.xy );		// this plane's change to the tap
 					float te = 0.006f * eyeDist + 0.05f + 0.25f * abs( expect );
 					float e = ( m.y - eyeDist - expect ) / te;
-					w = abs( e ) > 3.0f ? 0.0f : w / ( 1.0f + e * e * e * e );
+					w = abs( e ) > 6.0f ? 0.0f : w / ( 1.0f + e * e * e * e );
 				}
 				if ( abs( m.y - eyeDist ) <= tol && w > 0 )
 				{
@@ -890,6 +890,21 @@ rep("\t// If the current pixel is outside the shadow map, then it's not in shado
     "\t\t\trtShellW = rtFw;\n\t\t\trtShellEye = length( rtFoot );\n\t\t}\n"
     "\t\telse\n"
     "\t\t\trtShellEye += abs( rtShell.w ) * rtShell.y / max( abs( dot( normalize( inNormal ), normalize( inPos ) ) ), 0.25f );\n"
+    "\t\t// moss shell_miss (rtBlade.z > 1.5): a blade whose lookup misses the mask would be left in full\n"
+    "\t\t// sun (bright dots in shaded grass): it takes the brightest of the nearby mask pixels that lie\n"
+    "\t\t// roughly at the ground's distance (the light around it, never more); else it stays as it was\n"
+    "\t\tif ( rtBlade.z > 1.5f && RtMaskHolds( rtMask, rtParams, rtParams2, rtShellW, rtShellEye ) < 0.5f )\n\t\t{\n"
+    "\t\t\tfloat2 rtMuv = inWPos.xy * rtParams.yz;\n"
+    "\t\t\tfloat2 rtMst = rtParams2.x > 0.5f ? 1.0f / rtParams2.yz : rtParams.yz;\n"
+    "\t\t\tfloat rtMtol = 0.15f * rtShellEye + 1.5f + abs( rtShell.w );\n"
+    "\t\t\tfloat rtMbest = -1;\n\t\t\tfloat2 rtMuvBest = rtMuv;\n\t\t\tfloat rtMdist = rtShellEye;\n"
+    "\t\t\tfor ( int rtJ = -1; rtJ <= 1; rtJ++ )\n\t\t\t\tfor ( int rtI = -1; rtI <= 1; rtI++ )\n\t\t\t\t{\n"
+    "\t\t\t\t\tfloat2 rtTc = rtMuv + float2( rtI, rtJ ) * rtMst;\n"
+    "\t\t\t\t\tfloat3 rtMm = tex2D( rtMask, rtTc ).xyz;\n"
+    "\t\t\t\t\tif ( abs( rtMm.y - rtShellEye ) <= rtMtol && rtMm.x > rtMbest )\n\t\t\t\t\t{\n"
+    "\t\t\t\t\t\trtMbest = rtMm.x;\n\t\t\t\t\t\trtMuvBest = rtTc;\n\t\t\t\t\t\trtMdist = rtMm.y;\n\t\t\t\t\t}\n\t\t\t\t}\n"
+    "\t\t\tif ( rtMbest >= 0 )\n\t\t\t{\n"
+    "\t\t\t\trtShellW = rtMuvBest / rtParams.yz;\n\t\t\t\trtShellEye = rtMdist;\n\t\t\t}\n\t\t}\n"
     "\t}\n"
     + DECL + CALL_LS + ";\n"
     "\tif ( rtParams.x > 0.5f )\n\t{\n\t\t// Traced sun visibility replaces the shadow map\n\t\tfShadowScale = rtSun;\n\t}else\n"
