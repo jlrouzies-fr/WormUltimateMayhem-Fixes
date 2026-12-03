@@ -22,6 +22,7 @@
 #include "wumrt_api.h"
 #include "fx.h"
 #include "atmos.h"
+#include "life.h"
 #include "motion.h"
 #include "post.h"
 
@@ -1346,6 +1347,8 @@ static void before_draw(u32 kind, GLenum mode, u32 first, u32 count, GLenum ityp
         if (!caster && !lit) cls = vp->water ? POST_WATER : vp->effect ? POST_EFFECT : POST_UNLIT;
         if (vp->p_view && (vp->have & 2)) cls |= POST_HAS_VIEW;
         post_before_draw(cls, (vp->have & 2) ? vp->view : NULL);
+    } else if (!fp && gs.blend && kind == 1 && mode == 0x0007 /* GL_QUADS */) {
+        post_before_draw(POST_UNLIT | POST_FIXED, NULL);   /* post_ff (post.c): the game's smoke puffs */
     }
     if (caster) sky_phase = 1;
     else if (lit) sky_phase = 0;
@@ -1912,6 +1915,7 @@ static void on_frame_end(HDC hdc)
             rt_reload_materials();
             post_reload();
             atmos_forget();
+            life_forget();
             motion_forget();
             ctl->result = 0;
             ctl->ack_seq = ctl->cmd_seq;
@@ -1962,6 +1966,7 @@ static void on_frame_end(HDC hdc)
     shell_draws = shell_verts = 0;
     fx_frame_end();
     atmos_frame_end();
+    life_frame_end();
     motion_frame_end();
     post_frame_end();
     round_frame_end();
@@ -2070,11 +2075,11 @@ static void read_settings(void)
     char line[128], name[32];
     float v, radius = 1.0f, scale = 1.0f, sky_reach = 80.0f, sky_strength = 0.7f, bounce = 0.0f, max_mp = 4.0f, accum = 0.95f;
     float gi_sky = 1.0f, gi_bounce = 0.7f, gi_tint = 0.5f, refl_strength = 1.0f;
-    int gi = 0, refl = 0, denoise = 3, spec = 0, gi_rate = 1, primary = 0, gi_res = 1, sun_probes = 0, gpu_profile = 0;
+    int gi = 0, refl = 0, denoise = 3, spec = 0, gi_rate = 1, primary = 0, gi_res = 1, sun_probes = 0, gpu_profile = 0, sun_refine = 0;
     char word[16];
     float cl_strength = 0, cl_scale = 160.0f, cl_speed = 6.0f;      /* moss: cloud shadows */
     int hold = 0;                                                   /* hold_drift */
-    float hsheen = 0;                                               /* hair_sheen */
+    float hsheen = 0; int lensfix = 0;                              /* hair_sheen, lens_fix */
     float gi_far = 0.0f;
     float spec_strength = 1.0f, bump = 0.0f, clearcoat = 0.0f;
     int smooth = 1, shells = 0, ftimer = 0, hud = 0;
@@ -2094,6 +2099,7 @@ static void read_settings(void)
     if (!f) return;
     fx_setting(NULL, 0);
     atmos_setting(NULL, 0);
+    life_setting(NULL, 0);
     motion_setting(NULL, 0);
     post_settings_begin();
     smoke_settings_begin();
@@ -2104,7 +2110,9 @@ static void read_settings(void)
         if (sscanf(line, " %31[A-Za-z_] = %f", name, &v) != 2) continue;
         if (!strcmp(name, "hold_drift")) hold = v != 0;     /* (post.c reads it too) */
         if (!strcmp(name, "hair_sheen")) { hsheen = v < 0 ? 0 : v > 3 ? 3 : v; continue; }
+        if (!strcmp(name, "lens_fix")) { lensfix = v != 0; continue; }
         if (post_setting(name, v)) continue;
+        if (life_setting(name, v)) continue;
         if (!strcmp(name, "rt")) on = v != 0;
         else if (!strncmp(name, "fx", 2)) fx_setting(name, v);
         else if (!strncmp(name, "atmos", 5)) atmos_setting(name, v);
@@ -2126,6 +2134,7 @@ static void read_settings(void)
         else if (!strcmp(name, "gi_tint")) gi_tint = v;
         else if (!strcmp(name, "gi_rate")) gi_rate = (int)v;
         else if (!strcmp(name, "sun_probes")) sun_probes = (int)v;
+        else if (!strcmp(name, "sun_refine")) sun_refine = (int)v;
         else if (!strcmp(name, "gpu_profile")) gpu_profile = (int)v;
         else if (!strcmp(name, "gi_res")) gi_res = (int)v;
         else if (!strcmp(name, "primary")) primary = v != 0;
@@ -2203,6 +2212,7 @@ static void read_settings(void)
     rt_set_gi(gi, gi_sky, gi_bounce, gi_tint);
     rt_set_gi_rate(gi_rate, gi_far);
     rt_set_sun_probes(sun_probes);
+    rt_set_sun_refine(sun_refine);
     rt_set_gpu_profile(gpu_profile);
     rt_set_gi_res(gi_res);
     rt_set_primary(primary);
@@ -2210,6 +2220,7 @@ static void read_settings(void)
     rt_set_hold(hold);
     hold_drift = hold;
     hair_sheen = hsheen;
+    rt_set_lens_fix(lensfix);
     rt_set_reflections(refl, refl_strength);
     rt_set_denoise(denoise);
     rt_set_specular(spec, spec_strength);

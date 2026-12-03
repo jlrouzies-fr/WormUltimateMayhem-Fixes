@@ -16,6 +16,7 @@
 #include <sys/stat.h>
 #include "rt.h"
 #include "fx.h"
+#include "life.h"
 
 struct rt_stats rt_stats;
 
@@ -312,7 +313,9 @@ static struct {
     GLint u_sun_col, u_sky_gain, u_fallback, u_gi, u_prev_vp, u_prev_eye, u_albedo, u_sky_atlas, u_sky_tint;
     GLint u_gi_rate;
     int hold; double held_drift;                    /* hold_drift (rt_set_hold) */
+    int lens_fix;                                   /* lens_fix (rt_set_lens_fix) */
     GLint u_cloud; float cloud[3];                 /* moss: cloud shadows: strength, size, speed (rt_set_clouds) */
+    int sun_refine; GLint u_sun_ref;                /* textures: penumbra sun rays every other frame (rt_set_sun_refine) */
     int sun_probes; GLint u_sun_cut;                /* textures: fewer sun probes where history is uniform (rt_set_sun_probes) */
     int gpu_profile;                                /* textures: GPU time per pass (rt_set_gpu_profile) */
     GLuint pq[6]; u32 pq_issued; int pq_pending; double pq_sum[6]; int pq_n;
@@ -647,7 +650,7 @@ static void load_characters(void)
         u32 h;
         if (sscanf(line, " %8x %15[a-z]", &h, kind) != 2) continue;
         char_tex[n_chars].hash = h;
-        char_tex[n_chars].kind = !strcmp(kind, "skin") ? 1 : !strcmp(kind, "face") ? 2 : !strcmp(kind, "eye") ? 3 : !strcmp(kind, "foliage") ? 4 : !strcmp(kind, "accessory") ? 5 : !strcmp(kind, "hair") ? 6 : 0;
+        char_tex[n_chars].kind = !strcmp(kind, "skin") ? 1 : !strcmp(kind, "face") ? 2 : !strcmp(kind, "eye") ? 3 : !strcmp(kind, "foliage") ? 4 : !strcmp(kind, "accessory") ? 5 : !strcmp(kind, "hair") ? 6 : !strcmp(kind, "lens") ? 7 : 0;
         if (char_tex[n_chars].kind) n_chars++;
     }
     fclose(f);
@@ -706,12 +709,17 @@ static void layer_material_reset(u32 layer, u32 hash)
 {
     struct layer_mat *m = &mats[layer];
     u32 i;
+    int lens;
     if (!overrides_loaded) { load_overrides(); load_surfaces(); load_characters(); }
     memset(m, 0, sizeof *m);
     m->rough = 1.0f;
     m->hash = hash;
     for (i = 0; i < n_chars; i++)
         if (char_tex[i].hash == hash) { m->chr = char_tex[i].kind; break; }
+    /* lens (a worm's sunglasses, listed as glass in wumrt_materials.ini): with lens_fix an
+       accessory with a soft varnish instead of a mirror; without it, as before */
+    lens = m->chr == 7;
+    if (lens) m->chr = R.lens_fix ? 5 : 0;
     for (i = 0; i < n_surfaces; i++)
         if (surfaces[i].hash == hash) {
             m->kind = surfaces[i].kind;
@@ -727,6 +735,12 @@ static void layer_material_reset(u32 layer, u32 hash)
             m->from_file = 1;
             break;
         }
+    if (lens && R.lens_fix) {
+        if (m->rough < 0.35f) m->rough = 0.35f;
+        if (m->refl > 0.25f) m->refl = 0.25f;
+        if (m->coat > 0.5f) m->coat = 0.5f;
+        m->from_file = 1;
+    }
     mats_dirty = 1;
 }
 
@@ -2441,6 +2455,7 @@ static int load_program(void)
     R.u_gi = gl.GetUniformLocation(prog, "uGi");
     R.u_gi_rate = gl.GetUniformLocation(prog, "uGiRate");
     R.u_sun_cut = gl.GetUniformLocation(prog, "uSunCut");
+    R.u_sun_ref = gl.GetUniformLocation(prog, "uSunRef");
     R.u_gi_res = gl.GetUniformLocation(prog, "uGiRes");
     R.u_cloud = gl.GetUniformLocation(prog, "uCloud");
     R.u_prev_vp = gl.GetUniformLocation(prog, "uPrevVP");
@@ -3160,6 +3175,7 @@ static int trace(struct cam *c)
         gl.Uniform4f(R.u_sky, (float)R.sky_rays, gi ? 1e30f : R.sky_dist, gi ? 2.0f : R.bounce > 0 ? 1.0f : 0.0f,
                      R.accum > 0 ? (float)(R.frame & 63) : 0.0f);
         gl.Uniform4f(R.u_sun_cut, hist ? (float)R.sun_probes : 0.0f, 0.0f, 0.0f, 0.0f);   /* textures: sun_probes */
+        gl.Uniform4f(R.u_sun_ref, R.sun_refine ? 1.0f : 0.0f, (float)(R.frame & 1), 0.0f, 0.0f);   /* textures: sun_refine */
         gl.Uniform4f(R.u_gi_rate, 1.0f, 0.0f, 0.0f, 0.0f);    /* set again below when there is history */
         {   /* moss: cloud shadows drift with the time (wrapped so the floats keep their precision) */
             double secs = qpc_us() * 1e-6, drift = R.cloud[2] * secs;
@@ -3366,9 +3382,11 @@ static int trace(struct cam *c)
                 memcpy(fv.prev_vp, c->prev_vp, 64); memcpy(fv.prev_eye, c->prev_eye, 12);
                 fv.tlas_count = R.tlas_count; fv.frame = R.frame; fv.main_prog = R.prog;
                 fv.defines = R.big_stacks ? "#define MESH_STACK 56\n#define TOP_STACK 32\n" : "";
+                memcpy(fv.sun, rt_stats.sun, 12); memcpy(fv.sun_col, R.sun_col, 12);
                 PQ_BEGIN(4);
                 fx_trace(&fv);
                 PQ_END();
+                life_trace(&fv);        /* life.c: particles placed + sun-tested (main view only) */
             }
         }
 #undef RAYS
@@ -3683,6 +3701,16 @@ void rt_set_denoise(int passes)
 
 /* moss: cloud shadows over everything the sun lights: strength 0..1 (0 = off), size of a cloud
    in world units, drift speed in world units a second. */
+/* characters: the sunglasses lens (wumrt_characters.ini "lens") as an accessory with a soft
+   varnish (1) or as listed in wumrt_materials.ini (0, a glass mirror) */
+void rt_set_lens_fix(int on)
+{
+    u32 i;
+    if (on == R.lens_fix) return;
+    R.lens_fix = on;
+    for (i = 2; i < LY.used; i++) layer_material_reset(i, mats[i].hash);
+}
+
 void rt_set_hold(int on)
 {
     if (!on) R.held_drift = -1;
@@ -3701,6 +3729,11 @@ void rt_set_gi_res(int res)
     res = res >= 2 ? 2 : 1;
     if (res != R.gi_res && R.gi_res) rt_log("rt: gi_res = %d", res);
     R.gi_res = res;
+}
+
+void rt_set_sun_refine(int on)
+{
+    R.sun_refine = on != 0;
 }
 
 void rt_set_sun_probes(int n)

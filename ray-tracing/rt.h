@@ -129,11 +129,15 @@ void rt_set_gi_rate(int rate, float far_dist);
 /* textures: sun_probes = 1 or 2: where last frame's sun at the same surface was all lit or all
    shadowed, that many probe rays decide if they agree (else the usual 4, then the full set). 0 = off. */
 void rt_set_sun_probes(int n);
+/* textures: sun_refine = 1: in alternate warp blocks, in turn each frame, the sun takes 4 of its 8
+   samples spread over the disc instead of 4 probes + 4 more in the penumbra. 0 = off. */
+void rt_set_sun_refine(int on);
 /* textures: gpu_profile = 1: GPU time of each tracer pass, logged as a mean every 120 frames. 0 = off. */
 void rt_set_gpu_profile(int on);
 /* 2: sky and bounce rays at a quarter of the pixels, filled in along surfaces; 1: every pixel */
 void rt_set_gi_res(int res);
 void rt_set_clouds(float strength, float size, float speed);   /* moss: cloud shadows (strength 0 = off) */
+void rt_set_lens_fix(int on);   /* the sunglasses lens: a soft varnish instead of a glass mirror */
 void rt_set_hold(int on);   /* hold_drift: the cloud shadows stop where they are (for comparisons) */
 /* Trace what the sea mirrors, for the water shader; strength scales how reflective it is. */
 void rt_set_reflections(int on, float strength);

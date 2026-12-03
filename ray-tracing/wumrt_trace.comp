@@ -74,6 +74,11 @@ uniform vec4 uCloud;                    // moss: cloud shadows: x = strength (0 
 // textures/perf (sun_probes): x = 1 or 2: where last frame's sun here was fully lit or fully
 // shadowed, that many probe rays decide when they agree with it (else the usual four, then all).
 uniform vec4 uSunCut;
+// textures/perf (sun_refine): x = 1: in every other warp-sized block of threads, in turn each
+// frame, the sun is sampled with only every other point of the spiral (4 of 8, spread over the
+// whole sun) instead of 4 probes and then, in the penumbra, the other 4. The half set is an
+// unbiased estimate; the temporal pass averages the two kinds of frames. y = frame parity.
+uniform vec4 uSunRef;
 uniform vec4 uGiRate;                   // x = 1, 2 or 4: share of the pixel blocks that trace sky rays each frame is 1/x
 
 // ---- moss: cloud shadows ----------------------------------------------------------------
@@ -426,7 +431,7 @@ vec2 octEncode(vec3 n)
     return e;
 }
 
-#ifdef FX_PASS
+#if defined(FX_PASS)
 // ---- light from effects (fx.c, wumrt_fx.comp) ------------------------------------------
 // Compiled from this same file with FX_PASS defined, as its own dispatch after the main
 // trace: for every pixel the main trace found a surface for, one shadow ray towards a random
@@ -484,6 +489,95 @@ void main()
         }
     }
     imageStore(uFxVis, pix, vis);
+}
+#elif defined(LIFE_PASS)
+// ---- living light (life.c, wumrt_life.comp) ---------------------------------------------
+// One thread per particle (8 work groups of 64): its place this frame is a hash of its number
+// and the time, wrapped into a box anchored in the world around the view's focus (the box
+// follows the camera, the particles stay put and fade at its faces). Motes and leaves trace
+// one sun shadow ray each, so they glint only where the sun reaches them.
+struct Mote { vec4 p; vec4 c; vec4 x; };   // p: position, radius; c: colour, kind (1 mote, 2 firefly, 3 leaf); x: angle, aspect, sun, alpha
+layout(std430, binding = 9) writeonly buffer LifeBuf { Mote motes[]; };
+uniform vec4 uLife;     // motes, fireflies, time (s), night 0..1
+uniform vec4 uLife2;    // focus point, box width
+uniform vec4 uLife3;    // mote size, firefly size, mote brightness, firefly brightness
+uniform vec4 uLife4;    // leaves, leaf size
+
+uint lhash(uint x) { x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16; return x; }
+float lrand(uint id, uint k) { return float(lhash(id * 9781u + k * 6271u + 1u) & 0xffffffu) / 16777216.0; }
+
+void main()
+{
+    uint id = gl_WorkGroupID.x * 64u + gl_LocalInvocationIndex;
+    if (id >= 512u) return;
+    int nm = int(uLife.x), nf = int(uLife.y), nl = int(uLife4.x);
+    int i = int(id);
+    Mote m;
+    m.p = vec4(0.0); m.c = vec4(0.0); m.x = vec4(0.0);
+    int kind = i < nm ? 1 : i < nm + nf ? 2 : i < nm + nf + nl ? 3 : 0;
+    if (kind == 0) { motes[id] = m; return; }
+    float t = uLife.z;
+    vec3 F = uLife2.xyz;
+    float W = uLife2.w;
+    vec3 r = vec3(lrand(id, 1u), lrand(id, 2u), lrand(id, 3u));
+    vec3 ph = vec3(lrand(id, 4u), lrand(id, 5u), lrand(id, 6u)) * 6.2831853;
+    vec3 B, lo, drift;
+    if (kind == 1) {            // motes: a slow breeze, each bobbing on its own
+        B = vec3(W, W * 0.35, W);
+        lo = F - vec3(0.5 * W, 0.08 * W, 0.5 * W);
+        drift = vec3(5.0, 0.0, 2.0) * t
+              + vec3(sin(t * 0.31 + ph.x) * 7.0, sin(t * 0.47 + ph.y) * 4.0 + t * (r.x - 0.4) * 0.8, cos(t * 0.23 + ph.z) * 7.0);
+    } else if (kind == 2) {     // fireflies: lazy loops low over the ground
+        B = vec3(W * 0.7, 40.0, W * 0.7);
+        lo = F - vec3(0.35 * W, 6.0, 0.35 * W);
+        drift = vec3(sin(t * (0.2 + 0.2 * r.y) + ph.x) * 16.0, sin(t * (0.5 + 0.4 * r.z) + ph.y) * 5.0,
+                     cos(t * (0.17 + 0.2 * r.x) + ph.z) * 16.0) + vec3(0.6, 0.0, 0.3) * t;
+    } else {                    // leaves: falling, swaying side to side
+        B = vec3(W, W * 0.45, W);
+        lo = F - vec3(0.5 * W, 0.05 * W, 0.5 * W);
+        float fall = 5.0 + 4.0 * r.y;
+        drift = vec3(4.0 * t + sin(t * 1.3 + ph.x) * 6.0, -fall * t, 1.5 * t + cos(t * 1.1 + ph.z) * 5.0);
+    }
+    // world-anchored: the copy of the tiled pattern that falls inside the box
+    vec3 q = mod(r * B + drift - lo, B);
+    vec3 p = lo + q;
+    vec3 f = q / B;
+    vec3 e = smoothstep(vec3(0.0), vec3(0.1), f) * (1.0 - smoothstep(vec3(0.9), vec3(1.0), f));
+    float fade = e.x * e.y * e.z;
+    float size = kind == 1 ? uLife3.x * (0.7 + 0.6 * r.z) : kind == 2 ? uLife3.y : uLife4.y * (0.8 + 0.4 * r.x);
+    m.p = vec4(p, size);
+    float sunVis = 1.0;
+    if (fade > 0.003) {
+        // Only over land: pollen, leaves and fireflies belong near plants and ground, not
+        // over the open sea or the void around the level (ground within reach below).
+        vec3 unused;
+        float below = kind == 2 ? 70.0 : 110.0;
+        if (traceScene(p, vec3(0.0, -1.0, 0.0), below, true, unused) <= 0.0) fade = 0.0;
+    }
+    if (kind != 2 && fade > 0.003) {
+        vec3 unused;
+        sunVis = traceScene(p, uSun, 1e30, true, unused) > 0.0 ? 0.0 : 1.0;
+    }
+    if (kind == 1) {
+        float tw = 0.7 + 0.3 * sin(t * (2.0 + 2.0 * r.y) + ph.x);           // a slow glint
+        m.c = vec4(uSunCol * (0.55 * uLife3.z * tw * mix(0.08, 1.0, sunVis)), 1.0);
+        m.x = vec4(0.0, 1.0, sunVis, fade);         // day/night: wumrt_life.comp
+    } else if (kind == 2) {
+        float cyc = fract(t * (0.25 + 0.2 * r.x) + r.y);
+        float pulse = smoothstep(0.0, 0.12, cyc) * (1.0 - smoothstep(0.25, 0.5, cyc));
+        m.c = vec4(vec3(0.75, 1.0, 0.25) * (2.5 * uLife3.w), 2.0);
+        m.x = vec4(0.0, 1.0, 0.0, fade * pulse);
+    } else {
+        vec3 tint = mix(vec3(0.45, 0.62, 0.16), vec3(0.85, 0.48, 0.12), step(0.55, r.z));   // green or autumn orange
+        vec3 light = uSunCol * (sunVis * 0.9) + vec3(0.25, 0.28, 0.32);                     // sun + a little sky
+        m.c = vec4(tint * light, 3.0);
+        // tumbling: a slow turn in the picture plane, and a flip about the leaf's long axis
+        // (its width is |flip|, its sign says which face shows: the underside is paler)
+        float turn = t * (0.4 + 0.6 * r.x) * (r.y > 0.5 ? 1.0 : -1.0) + ph.y;
+        float flip = cos(t * (1.8 + 2.4 * r.x) + ph.z);
+        m.x = vec4(turn, flip, sunVis, fade);
+    }
+    motes[id] = m;
 }
 #else
 
@@ -680,21 +774,34 @@ void main()
                 if (hs >= 0.0) hs = min(hs / max(cloudLight(p), 0.05), 1.0);
                 if (hs >= 0.0 && (hs < 0.02 || hs > 0.98)) early = uSunCut.x > 1.5 ? 2 : 1;
             }
+            // sun_refine: the half set in the blocks that trace sky rays this frame (gi_rate's
+            // pattern, on threads so it holds with gi_res too), the full set in the others.
+            bool halfSet = false;
+            if (uSunRef.x > 0.5 && samples > probes) {
+                ivec2 bp = uGiRes.x > 1.5 ? tid : pix;
+                halfSet = (((bp.x >> 3) + (bp.y >> 2)) & 1) == (int(uSunRef.y) & 1);
+            }
+            float cnt = 0.0;
+            bool decided = false;
             for (int s = samples - 1; s >= 0; s--) {
+                if (halfSet && ((samples - 1 - s) & 1) != 0) continue;
                 float r = uParams.y * sqrt((float(s) + 0.5) / float(samples));
                 float a = float(s) * 2.39996323 + phi;
                 vec3 sd = normalize(uSun + lu * (r * cos(a)) + lv * (r * sin(a)));
                 if (traceScene(p, sd, 1e30, true, unused) < 0.0) lit += 1.0;
+                cnt += 1.0;
                 if (early < probes && s == samples - early && ((lit == 0.0 && hs < 0.02) || (lit == float(early) && hs > 0.98))) {
                     lit *= float(samples) / float(early);
+                    decided = true;
                     break;
                 }
-                if (s == samples - probes && (lit == 0.0 || lit == float(probes))) {
+                if (!halfSet && s == samples - probes && (lit == 0.0 || lit == float(probes))) {
                     lit *= float(samples) / float(probes);
+                    decided = true;
                     break;
                 }
             }
-            vis = lit / float(samples);
+            vis = halfSet && !decided ? lit / max(cnt, 1.0) : lit / float(samples);
         }
         gTmin = T_MIN;
         }
