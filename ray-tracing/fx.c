@@ -507,9 +507,12 @@ static void frame_end(void)
             L->radius += (cl[j].radius - L->radius) * 0.5f;
             L->lost = 0;
             if (lum3(L->power) > L->peak) L->peak = lum3(L->power);
-            if (!L->boomed && L->age < 1.0f && L->peak > 400.0f) {
-                L->boomed = 1;
+            if (!(L->boomed & 2) && L->age < 1.0f && L->peak > 1000.0f) {
+                L->boomed |= 2;     /* a real blast: crate halo rings sum to ~500 and must leave no mark */
                 life_note_explosion(L->pos, L->radius, L->peak);    /* life.c: scorch mark + embers */
+            }
+            if (!(L->boomed & 1) && L->age < 1.0f && L->peak > 400.0f) {
+                L->boomed |= 1;
                 if (S.log) rt_log("fx: BOOM new bright light %u at %.1f %.1f %.1f r %.1f power %.0f", L->id, L->pos[0], L->pos[1], L->pos[2], L->radius, L->peak);
             }
         }

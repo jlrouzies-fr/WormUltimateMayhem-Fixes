@@ -553,18 +553,21 @@ void main()
     if (kind == 1) {
         float tw = 0.7 + 0.3 * sin(t * (2.0 + 2.0 * r.y) + ph.x);           // a slow glint
         m.c = vec4(uSunCol * (0.55 * uLife3.z * tw * mix(0.08, 1.0, sunVis)), 1.0);
-        m.x = vec4(0.0, 1.0, sunVis, fade * (1.0 - uLife.w));
+        m.x = vec4(0.0, 1.0, sunVis, fade);         // day/night: wumrt_life.comp
     } else if (kind == 2) {
         float cyc = fract(t * (0.25 + 0.2 * r.x) + r.y);
         float pulse = smoothstep(0.0, 0.12, cyc) * (1.0 - smoothstep(0.25, 0.5, cyc));
         m.c = vec4(vec3(0.75, 1.0, 0.25) * (2.5 * uLife3.w), 2.0);
-        m.x = vec4(0.0, 1.0, 0.0, fade * pulse * uLife.w);
+        m.x = vec4(0.0, 1.0, 0.0, fade * pulse);
     } else {
         vec3 tint = mix(vec3(0.45, 0.62, 0.16), vec3(0.85, 0.48, 0.12), step(0.55, r.z));   // green or autumn orange
         vec3 light = uSunCol * (sunVis * 0.9) + vec3(0.25, 0.28, 0.32);                     // sun + a little sky
         m.c = vec4(tint * light, 3.0);
-        float spin = t * (1.5 + 2.0 * r.x) + ph.y;
-        m.x = vec4(spin, 0.45 + 0.35 * abs(sin(spin * 0.7)), sunVis, fade * (1.0 - uLife.w) * 0.95);
+        // tumbling: a slow turn in the picture plane, and a flip about the leaf's long axis
+        // (its width is |flip|, its sign says which face shows: the underside is paler)
+        float turn = t * (0.4 + 0.6 * r.x) * (r.y > 0.5 ? 1.0 : -1.0) + ph.y;
+        float flip = cos(t * (1.8 + 2.4 * r.x) + ph.z);
+        m.x = vec4(turn, flip, sunVis, fade);
     }
     motes[id] = m;
 }
