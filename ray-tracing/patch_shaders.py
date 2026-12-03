@@ -343,7 +343,7 @@ float3 RtPatches( float2 w, float strength )
 
 // The tallest blade that covers grid point g at height t (a share of the full height), or -1;
 // footOut = its foot in the grid, shade = its brightness there.
-float RtShellCover( float2 g0, float t, float radius, float lod, float3 wind, float time, out float2 footOut, out float shade )
+float RtShellCover( float2 g0, float t, float radius, float lod, float3 wind, float time, float smoothOn, out float2 footOut, out float shade )
 {
 	footOut = g0;
 	shade = 1;
@@ -385,7 +385,9 @@ float RtShellCover( float2 g0, float t, float radius, float lod, float3 wind, fl
 						foot = rx * foot.x + ry * foot.y;
 					}
 					footOut = foot;
-					shade = ( 0.8f + 0.4f * rnd.x ) * lerp( 0.72f, 1.45f, along );
+					// moss shell_smooth: brightness from the cone's true height above this point, not the layer's
+					float alongS = smoothOn > 0.5f ? max( along, 1 - sqrt( dot( d, d ) ) / max( radius, 1e-4f ) ) : along;
+					shade = ( 0.8f + 0.4f * rnd.x ) * lerp( 0.72f, 1.45f, alongS );
 				}
 			}
 		}
@@ -400,6 +402,9 @@ float RtShell( float4 rtShell, float4 rtWind, float upY, float2 texUv, float3 po
 	sun = 1;
 	float coverShade = 1;
 	calm = 0;
+	// moss shell_smooth rides on calmPx + 1000
+	float smoothOn = calmPx > 999 ? 1 : 0;
+	calmPx -= 1000 * smoothOn;
 	if ( rtShell.z <= 0 )
 		return 1;
 	float t = rtShell.y;
@@ -450,7 +455,14 @@ float RtShell( float4 rtShell, float4 rtWind, float upY, float2 texUv, float3 po
 	// The layers are flat slices: seen at a grazing angle their steps line up into visible
 	// bands. A fixed noise over the surface (finer than a cell) moves each pixel's slice height
 	// by up to half a layer, which breaks the bands into grain.
-	if ( t > 0 )
+	if ( t > 0 && smoothOn > 0.5f )
+	{
+		// moss shell_smooth: near the camera a sixth of a cell is many pixels (blocky steps on the blade
+		// outlines): the noise fades out where a cell is big on screen (none over 60 px a cell)
+		float jAmp = saturate( ( 60 - 1 / max( perPixel, 1e-6f ) ) / 40 );
+		t = saturate( t + ( RtShellHash( floor( g0 * 6 ) + 91 ).x - 0.5f ) * 0.06f * jAmp );
+	}
+	else if ( t > 0 )
 		t = saturate( t + ( RtShellHash( floor( g0 * 6 ) + 91 ).x - 0.5f ) * 0.06f );
 	const float lod = 1;
 	// Sun shading from the other blades (rtShell.w > 0): a step from this point towards the sun,
@@ -462,7 +474,7 @@ float RtShell( float4 rtShell, float4 rtWind, float upY, float2 texUv, float3 po
 	float3 wind0 = float3( 0.8f, 0.6f, rtWind.y > 0 ? rtWind.y * 0.7f * RtGust( wpos, rtWind.x ) : 0 );
 	float2 footG, footS;
 	float shadeS;
-	float best = t > 0 ? RtShellCover( g0, t, min( rtShell.z, 0.45f ), lod, wind0, rtWind.x, footG, coverShade ) : 1;
+	float best = t > 0 ? RtShellCover( g0, t, min( rtShell.z, 0.45f ), lod, wind0, rtWind.x, smoothOn, footG, coverShade ) : 1;
 	if ( best <= 0 )
 		return 0;
 	// ---- moss: moss on rock tops (rtWind.w > 0, rock textures; see wumrt_surfaces.ini) ----
@@ -494,7 +506,7 @@ float RtShell( float4 rtShell, float4 rtWind, float upY, float2 texUv, float3 po
 			float sl = length( shift );
 			if ( sl > 3 )
 				shift *= 3 / sl;
-			if ( RtShellCover( g0 + shift, t + rise, min( rtShell.z, 0.45f ), lod, wind0, rtWind.x, footS, shadeS ) > 0 )
+			if ( RtShellCover( g0 + shift, t + rise, min( rtShell.z, 0.45f ), lod, wind0, rtWind.x, smoothOn, footS, shadeS ) > 0 )
 				sun = 0.3f;
 		}
 	}
@@ -865,6 +877,9 @@ rep("\tadditiveCol = globalSpecular * materialSpecularCol * specular;\n",
 rep("HeightMapFragmentMain(\tfloat4 inTexCoord0 : TEXCOORD0,", "HeightMapFragmentMain(\t" + UNIFORMS + SHELL_UNIFORM + WIND_UNIFORM + "\t\t\t\t\t\tfloat4 inTexCoord0 : TEXCOORD0,")
 rep("\tLandscapeFragmentMain( inTexCoord0, inPos, inNormal,",
     "\tLandscapeFragmentMain( inWPos, rtMask, rtBounce, rtRefl, rtParams, rtParams2, rtNormal, rtParams3, rtRelief, rtShell, rtWind, rtBlade, inTexCoord0, inPos, inNormal,")
+# moss: heightmap terrain passes a white vertex colour; decor (scatter draws, w > 0.5) keeps its own
+rep(" inLightVector, float4(1,1,1,inVertexColour.a), inShadowPos,",
+    " inLightVector, inTexCoord0.w > 0.5f ? inVertexColour : float4(1,1,1,inVertexColour.a), inShadowPos,")
 rep("\tfloat3 n = normalize( inNormal );\n",
     "\tfloat rtReliefShadow;\n"
     "\tfloat2 rtUv = RtRelief( rtNormal, inTexCoord0.xy, inNormal, inPos, -inLightVector, rtRelief, rtReliefShadow );\n"
@@ -877,12 +892,19 @@ rep("\t// Test for being in shadow before doing the lighting calculations\n",
     "\t// Test for being in shadow before doing the lighting calculations\n")
 rep("\tfloat4 texCol = tex2D( texture0, inTexCoord0.xy );\n    outCol = float4( saturate( baseCol * texCol.rgb + additiveCol ), texCol.a ) * inVertexColour;",
     "\tfloat4 texCol = tex2D( texture0, rtShellUv + rtUv - inTexCoord0.xy, ddx( inTexCoord0.xy ) * ( 1 + 6 * rtShellCalm ), ddy( inTexCoord0.xy ) * ( 1 + 6 * rtShellCalm ) );\n"
-    "\t// moss decor_min_px: a decor item under its threshold (N to 1.35 N pixels, per item) is not drawn\n"
+    "\t// moss decor_min_px: a decor item under its cut-off (N to 1.35 N pixels, per item) is not drawn; up to\n"
+    "\t// 2 N pixels its colour blends into the ground's (the terrain texture at its foot, blurred), so it never pops\n"
     "\tfloat rtDecUpp = max( min( length( ddx( inPos ) ), length( ddy( inPos ) ) ), 1e-6f );\n"
-    "\tif ( inTexCoord0.w > 1.5f && ( inTexCoord0.w - 2 ) / rtDecUpp < 1 + 0.35f * frac( inTexCoord0.w * 137.13f ) )\n"
-    "\t\tdiscard;\n"
-    "\tif ( inTexCoord0.w > 0.5f )\t\t// wumrt moss decor: flowers, mushrooms, shells, vines in their vertex colours\n"
-    "\t\ttexCol = float4( 1, 1, 1, 1 );\n"
+    "\tfloat rtDecF = 1;\n"
+    "\tif ( inTexCoord0.w > 1.5f )\n\t{\n"
+    "\t\tfloat rtDecR = ( inTexCoord0.w - 2 ) / rtDecUpp;\n"
+    "\t\tfloat rtDecTh = 1 + 0.35f * frac( inTexCoord0.w * 137.13f );\n"
+    "\t\tif ( rtDecR < rtDecTh )\n\t\t\tdiscard;\n"
+    "\t\trtDecF = saturate( ( rtDecR - rtDecTh ) / ( 2 - rtDecTh ) );\n\t}\n"
+    "\tif ( inTexCoord0.w > 0.5f )\t\t// wumrt moss decor: flowers, mushrooms, shells, vines in their vertex colours\n\t{\n"
+    "\t\tfloat3 rtDecGround = tex2Dbias( texture0, float4( inTexCoord0.xy, 0, 7 ) ).rgb * 0.85f;\n"
+    "\t\ttexCol = float4( lerp( rtDecGround, float3( 1, 1, 1 ), rtDecF ), 1 );\n"
+    "\t\tinVertexColour = lerp( float4( 1, 1, 1, 1 ), inVertexColour, rtDecF );\n\t}\n"
     "\ttexCol.rgb *= rtShellShade;\n"
     # ---- characters stream: backlit blades (rtBlade; off unless blade_glow > 0) ----
     "\t// Backlit blades (characters stream): with the sun behind the grass as seen from the\n"
