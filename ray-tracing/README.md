@@ -202,11 +202,12 @@ shell_foot = 0        # 1 = a blade takes the traced light at its own foot (mean
 shell_skip_alpha = 0  # 1 = no shell layers on alpha-tested or blended terrain draws (stops a square of blades on foliage cards; main's ini sets 1); 2 = only where the texture is see-through, so an opaque ground drawn with alpha on keeps its grass (This Game Does Dragon)
 shell_calm = 0        # N: far blades (under about N pixels a cell) fade to an even tone, no specks or tip glints (0 = off, try 10)
 shell_miss = 0        # 1 = a grass blade whose traced light misses takes the brightest light near it instead of full sun (no bright dots in shaded far grass; also turns shell_foot on)
+shell_smooth = 0      # 1 = grass blades close to the camera without stair-steps and rings (clean slices close up, smooth shading up the blade)
 flowers = 0           # sparse chunky flower clusters on grass (density, 0 = off)
 mushrooms = 0         # sparse mushroom clusters on grass
 seashells = 0         # a few sea shells on sand
 vines = 0             # vines and moss drips hanging from cliff tops
-decor_min_px = 0      # N: decor items under about N pixels on screen are not drawn (no far white/cream specks; 0 = off, try 6)
+decor_min_px = 0      # N: decor items under about N pixels on screen are not drawn, and fade into the ground's colour up to 2N (no far white/cream specks, no popping; 0 = off, try 6)
 cloud_shadows = 0     # soft drifting cloud shadows, strength 0..1 (0 = off)
 cloud_scale = 160     # size of a cloud, world units
 cloud_speed = 6       # drift, world units a second
