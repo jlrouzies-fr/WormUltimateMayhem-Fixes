@@ -70,6 +70,12 @@ float RtLight( sampler2D rtMask, sampler2D rtBounce, sampler2D rtRefl, float4 rt
 		float3 bsum = float3( 0, 0, 0 );
 		float3 ssum = float3( 0, 0, 0 );
 		float wsum = 0;
+		// textures (light_edge, rtParams2.x = 2): weigh each tap by how well it fits this surface's
+		// own plane at the tap's screen position, so light from the grass behind a leaf (or the
+		// leaf in front of the grass) does not bleed across the edge in blocks of mask pixels.
+		float edgeAware = rtParams2.x > 1.5f ? 1.0f : 0.0f;
+		float slopeCap = 0.03f * eyeDist;
+		float2 slope = clamp( float2( ddx( eyeDist ), ddy( eyeDist ) ), -slopeCap, slopeCap );	// per screen pixel
 		for ( int j = 0; j < 2; j++ )
 		{
 			for ( int i = 0; i < 2; i++ )
@@ -77,7 +83,14 @@ float RtLight( sampler2D rtMask, sampler2D rtBounce, sampler2D rtRefl, float4 rt
 				float2 tc = ( base + float2( i, j ) + 0.5f ) * inv;
 				float3 m = tex2D( rtMask, tc ).xyz;
 				float w = ( i == 0 ? 1 - f.x : f.x ) * ( j == 0 ? 1 - f.y : f.y ) + 0.001f;
-				if ( abs( m.y - eyeDist ) <= tol )
+				if ( edgeAware > 0.5f )
+				{
+					float expect = dot( slope, tc / rtParams.yz - wpos.xy );		// this plane's change to the tap
+					float te = 0.006f * eyeDist + 0.05f + 0.25f * abs( expect );
+					float e = ( m.y - eyeDist - expect ) / te;
+					w = abs( e ) > 3.0f ? 0.0f : w / ( 1.0f + e * e * e * e );
+				}
+				if ( abs( m.y - eyeDist ) <= tol && w > 0 )
 				{
 					sum += m * w;
 					bsum += tex2D( rtBounce, tc ).xyz * w;
@@ -847,8 +860,9 @@ rep("\toutTexCoord0 = mul( inTexCoord0, texTransform );\n\toutColour = inColour;
     "\toutTexCoord0 = mul( inTexCoord0, texTransform );\n"
     "\t// wumrt moss: how much the surface faces world up, for moss on rock tops (z is unused)\n"
     "\toutTexCoord0.z = normalize( mul( float4( inNormal, 0 ), model ).xyz ).y;\n"
-    "\t// wumrt moss decor (scatter draws only): tex coord z = 1 means drawn in the vertex colour alone\n"
-    "\toutTexCoord0.w = rtShell.w > 0.5f ? inTexCoord0.z : 0;\n"
+    "\t// wumrt moss decor (scatter draws only): tex coord z >= 1 means drawn in the vertex colour alone\n"
+    "\t// (z - 1 = the item's size); decor_min_px N > 0 rides in rtShell.w = 1 + N: w = 2 + size / N\n"
+    "\toutTexCoord0.w = rtShell.w > 0.5f ? ( rtShell.w > 1.5f && inTexCoord0.z > 0.5f ? 2 + ( inTexCoord0.z - 1 ) / ( rtShell.w - 1 ) : min( inTexCoord0.z, 1 ) ) : 0;\n"
     "\toutColour = inColour;\n")
 rep("\t\t\t\t\t\tuniform float4x4 texTransform,\n\t\t\t\t\t\tuniform float4x4 shadowMatrix )\n{\n\tLandscapeVertexMain(",
     "\t\t\t\t\t\tuniform float4x4 texTransform,\n" + SHELL_UNIFORM +
@@ -898,6 +912,10 @@ rep("\t// Test for being in shadow before doing the lighting calculations\n",
     "\t// Test for being in shadow before doing the lighting calculations\n")
 rep("\tfloat4 texCol = tex2D( texture0, inTexCoord0.xy );\n    outCol = float4( saturate( baseCol * texCol.rgb + additiveCol ), texCol.a ) * inVertexColour;",
     "\tfloat4 texCol = tex2D( texture0, rtShellUv + rtUv - inTexCoord0.xy, ddx( inTexCoord0.xy ) * ( 1 + 6 * rtShellCalm ), ddy( inTexCoord0.xy ) * ( 1 + 6 * rtShellCalm ) );\n"
+    "\t// moss decor_min_px: a decor item under its threshold (N to 1.35 N pixels, per item) is not drawn\n"
+    "\tfloat rtDecUpp = max( min( length( ddx( inPos ) ), length( ddy( inPos ) ) ), 1e-6f );\n"
+    "\tif ( inTexCoord0.w > 1.5f && ( inTexCoord0.w - 2 ) / rtDecUpp < 1 + 0.35f * frac( inTexCoord0.w * 137.13f ) )\n"
+    "\t\tdiscard;\n"
     "\tif ( inTexCoord0.w > 0.5f )\t\t// wumrt moss decor: flowers, mushrooms, shells, vines in their vertex colours\n"
     "\t\ttexCol = float4( 1, 1, 1, 1 );\n"
     "\ttexCol.rgb *= rtShellShade;\n"

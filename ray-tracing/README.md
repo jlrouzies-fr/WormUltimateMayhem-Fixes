@@ -205,6 +205,7 @@ flowers = 0           # sparse chunky flower clusters on grass (density, 0 = off
 mushrooms = 0         # sparse mushroom clusters on grass
 seashells = 0         # a few sea shells on sand
 vines = 0             # vines and moss drips hanging from cliff tops
+decor_min_px = 0      # N: decor items under about N pixels on screen are not drawn (no far white/cream specks; 0 = off, try 6)
 cloud_shadows = 0     # soft drifting cloud shadows, strength 0..1 (0 = off)
 cloud_scale = 160     # size of a cloud, world units
 cloud_speed = 6       # drift, world units a second
