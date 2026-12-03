@@ -182,6 +182,12 @@ void rt_set_capsules(const float *caps, int n);
    light wrap); depth = world units of body that let 1/e of the light through; contact =
    how much darker the sky light gets where it is blocked by a character, within reach. */
 void rt_set_characters(int on, float depth, float contact, float reach);
+/* B4 prop_contact (smoke stream): props (crates, barrels, mines, fences, graves) sit in a soft
+   band of shade where they meet the ground, their own foot a little darker up to a scalloped
+   line, the band tinted a little by the prop's colour. strength 0 = off (debug: < 0 shows the
+   band as green light); reach = band width beyond the foot (world units); bleed = colour;
+   skirt = height of the darker foot; far = only props this close to the camera. */
+void rt_set_props(float strength, float reach, float bleed, float skirt, float far_dist);
 /* Foliage (wumrt_characters.ini kind 4): trace light through leaves turned away from the sun. */
 void rt_set_foliage(int on, float depth);
 /* Scattered stones and tufts (scatter.c): on/off, how many and how big, relative. */

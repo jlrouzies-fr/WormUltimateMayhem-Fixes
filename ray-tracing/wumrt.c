@@ -2089,6 +2089,7 @@ static void read_settings(void)
     int scatter = 0;
     float sc_density = 1.0f, sc_size = 1.0f;
     float sk_wrap = 0, sk_trans = 0, sk_depth = 4.0f, sk_rim = 0, sk_catch = 0, sk_contact = 0, sk_reach = 20.0f;
+    float pc_s = 0, pc_reach = 6.0f, pc_bleed = 0.5f, pc_skirt = 4.0f, pc_far = 400.0f;    /* B4 prop_contact */
     float lf_glow = 0, lf_wrap = 0, lf_depth = 40.0f;
     float sy_style = 0, sy_clouds = 0.5f, sy_sun = 1.0f;
     float rl_depth = 0.0f, rl_shadow = 6.0f;
@@ -2173,6 +2174,11 @@ static void read_settings(void)
         else if (!strcmp(name, "foliage_wrap")) lf_wrap = v;
         else if (!strcmp(name, "foliage_depth")) lf_depth = v;
         else if (!strcmp(name, "contact_reach")) sk_reach = v;
+        else if (!strcmp(name, "prop_contact")) pc_s = v;
+        else if (!strcmp(name, "prop_contact_reach")) pc_reach = v;
+        else if (!strcmp(name, "prop_contact_bleed")) pc_bleed = v;
+        else if (!strcmp(name, "prop_contact_skirt")) pc_skirt = v;
+        else if (!strcmp(name, "prop_contact_far")) pc_far = v;
         else if (!strcmp(name, "sky_style")) sy_style = v;
         else if (!strcmp(name, "sky_clouds")) sy_clouds = v;
         else if (!strcmp(name, "sky_sun")) sy_sun = v;
@@ -2231,6 +2237,7 @@ static void read_settings(void)
     rt_set_textures(tex_compress, tex_max);
     char_wrap = sk_wrap; char_trans = sk_trans; char_rim = sk_rim; char_catch = sk_catch;
     rt_set_characters(sk_wrap > 0 || sk_trans > 0, sk_depth, sk_contact, sk_reach);
+    rt_set_props(pc_s, pc_reach, pc_bleed, pc_skirt, pc_far);
     leaf_glow = lf_glow; leaf_wrap = lf_wrap;
     sky_style = sy_style < 0 ? 0 : sy_style > 1 ? 1 : sy_style;
     sky_clouds = sy_clouds < 0 ? 0 : sy_clouds > 1 ? 1 : sy_clouds;

@@ -2658,6 +2658,112 @@ void rt_set_capsules(const float *caps, int n)
     }
 }
 
+/* B4 prop_contact (smoke stream): the props nearest the camera as footprint boxes for the
+   tracer (wumrt_trace.comp, uProps). A prop is an instance whose texture is neither terrain
+   nor a character's, 1.5 to 70 units tall and at most 90 across. Its footprint is the world
+   box of its corners measured along its own horizontal axis (so a turned crate fits), one
+   box per prop even when it is drawn in parts. Fades out towards prop_contact_far. */
+#define MAX_PROPS 24
+static struct { float s, reach, bleed, skirt, far_d; } PRC = { 0, 6, 0.5f, 4, 400 };
+static float props_data[MAX_PROPS * 16];
+static int props_n;
+static u32 props_frame = 0xffffffffu;
+static GLuint props_prog;
+static GLint props_u[3];
+
+void rt_set_props(float strength, float reach, float bleed, float skirt, float far_dist)
+{
+    PRC.s = strength; PRC.reach = reach > 0.5f ? reach : 0.5f; PRC.bleed = bleed < 0 ? 0 : bleed;
+    PRC.skirt = skirt < 0 ? 0 : skirt; PRC.far_d = far_dist > 50 ? far_dist : 50;
+}
+
+static void props_collect(const double *eye)
+{
+    float dist[MAX_PROPS];
+    int n = 0, j, k, c;
+    u32 i;
+    if (props_frame == R.frame) return;
+    props_frame = R.frame;
+    for (i = 0; i < R.ninst; i++) {
+        const struct inst *in = &R.inst[i];
+        const float *m = in->model;
+        float lo[3] = { 1e30f, 1e30f, 1e30f }, hi[3] = { -1e30f, -1e30f, -1e30f }, cxz[8][2];
+        float ax0, ax1, al, cx, cz, hu = 0, hv = 0, h, d, dx, dy, dz, *o;
+        if (!in->layer || in->layer >= MAX_LAYERS || mats[in->layer].terrain_logged || mats[in->layer].chr) continue;
+        for (c = 0; c < 8; c++) {
+            float p[3] = { c & 1 ? in->hi[0] : in->lo[0], c & 2 ? in->hi[1] : in->lo[1], c & 4 ? in->hi[2] : in->lo[2] }, w[3];
+            for (k = 0; k < 3; k++) {
+                w[k] = p[0] * m[0 * 4 + k] + p[1] * m[1 * 4 + k] + p[2] * m[2 * 4 + k] + m[3 * 4 + k];
+                if (w[k] < lo[k]) lo[k] = w[k];
+                if (w[k] > hi[k]) hi[k] = w[k];
+            }
+            cxz[c][0] = w[0]; cxz[c][1] = w[2];
+        }
+        h = hi[1] - lo[1];
+        if (h < 1.5f || h > 70.0f) continue;
+        cx = 0.5f * (lo[0] + hi[0]); cz = 0.5f * (lo[2] + hi[2]);
+        dx = cx - (float)eye[0]; dy = 0.5f * (lo[1] + hi[1]) - (float)eye[1]; dz = cz - (float)eye[2];
+        d = sqrtf(dx * dx + dy * dy + dz * dz);
+        if (d > PRC.far_d) continue;
+        ax0 = m[0]; ax1 = m[2];                 /* the prop's own x axis, seen from above */
+        if (ax0 * ax0 + ax1 * ax1 < 0.09f * (m[0] * m[0] + m[1] * m[1] + m[2] * m[2])) { ax0 = m[8]; ax1 = m[10]; }
+        al = sqrtf(ax0 * ax0 + ax1 * ax1);
+        if (al < 1e-6f) continue;
+        ax0 /= al; ax1 /= al;
+        for (c = 0; c < 8; c++) {
+            float u = (cxz[c][0] - cx) * ax0 + (cxz[c][1] - cz) * ax1, v = (cxz[c][1] - cz) * ax0 - (cxz[c][0] - cx) * ax1;
+            if (fabsf(u) > hu) hu = fabsf(u);
+            if (fabsf(v) > hv) hv = fabsf(v);
+        }
+        if (hu + hv < 1.5f || hu > 45.0f || hv > 45.0f) continue;
+        for (j = 0; j < n; j++) {               /* the same prop drawn in parts: one box */
+            o = &props_data[j * 16];
+            if (fabsf(o[0] - cx) < 1.5f && fabsf(o[1] - cz) < 1.5f && fabsf(o[6] - lo[1]) < 1.5f) break;
+        }
+        if (j < n) continue;
+        if (n < MAX_PROPS) j = n++;
+        else {                                  /* full: replace the farthest if this one is nearer */
+            int fj = 0;
+            for (j = 1; j < MAX_PROPS; j++) if (dist[j] > dist[fj]) fj = j;
+            if (d >= dist[fj]) continue;
+            j = fj;
+        }
+        dist[j] = d;
+        o = &props_data[j * 16];                /* column-major mat4: [0] [1] [2] [3] = 4 floats each */
+        o[0] = cx; o[1] = cz; o[2] = ax0; o[3] = ax1;
+        o[4] = hu; o[5] = hv; o[6] = lo[1]; o[7] = hi[1];
+        if (in->color) {
+            o[8] = (float)(in->color & 255) / 255.0f; o[9] = (float)(in->color >> 8 & 255) / 255.0f;
+            o[10] = (float)(in->color >> 16 & 255) / 255.0f;
+        } else o[8] = o[9] = o[10] = 0.5f;
+        o[11] = cx * 0.0137f + cz * 0.0291f; o[11] -= floorf(o[11]);
+        o[12] = d > 0.75f * PRC.far_d ? (PRC.far_d - d) / (0.25f * PRC.far_d) : 1.0f;
+        o[13] = o[14] = o[15] = 0;
+    }
+    props_n = n;
+    {
+        static u32 calls;
+        if ((calls++ % 900) == 0)
+            rt_log("rt: prop_contact %.2f: %d props near the camera (of %u instances)%s", PRC.s, n, R.ninst,
+                   n ? "" : " - none found");
+    }
+}
+
+static void props_upload(const double *eye, int tex)
+{
+    int on = tex && PRC.s != 0;
+    if (props_prog != R.prog) {
+        props_prog = R.prog;
+        props_u[0] = gl.GetUniformLocation(R.prog, "uProp");
+        props_u[1] = gl.GetUniformLocation(R.prog, "uProps");
+        props_u[2] = gl.GetUniformLocation(R.prog, "uNProps");
+    }
+    if (on) props_collect(eye);
+    if (props_u[0] >= 0) gl.Uniform4f(props_u[0], on ? PRC.s : 0.0f, PRC.reach, PRC.bleed, PRC.skirt);
+    if (on && props_n && props_u[1] >= 0) gl.UniformMatrix4fv(props_u[1], props_n, GL_FALSE, props_data);
+    if (props_u[2] >= 0) gl.Uniform1i(props_u[2], on ? props_n : 0);
+}
+
 float rt_mesh_extent(const struct rt_draw *d)
 {
     static struct { u32 buf, version, ptr; float size; } cache[64];
@@ -3173,6 +3279,7 @@ static int trace(struct cam *c)
         gl.UniformMatrix4fv(R.u_caps, 8, GL_FALSE, caps_data);
         gl.Uniform4f(R.u_leaf, tex && R.leaf_on ? 1.0f : 0.0f, R.leaf_depth > 0.01f ? R.leaf_depth : 0.01f, 0.0f, 0.0f);
         gl.Uniform1i(R.u_ncaps, tex && R.char_contact != 0 ? caps_n : 0);
+        props_upload(eye, tex);                 /* B4 prop_contact (smoke stream) */
         if (tex) {
             if (!R.buf_mat) { gl.GenBuffers(1, &R.buf_mat); mats_dirty = 1; }
             if (mats_dirty) {
