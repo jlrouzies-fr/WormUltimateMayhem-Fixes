@@ -216,6 +216,7 @@ skin_depth = 4  # world units of worm that let 1/e of that light through (a worm
 rim_light = 1   # worms: soft rim of sky or back light along their outline (0 = off, the default)
 catchlights = 1 # worms: the glint painted in their pupils shown at full brightness (0 = off, the default)
 glasses_fix = 0 # worms' glasses and eye whites (wumrt_characters.ini "glasses", listed as mirror glass / glossy plastic): 1 = an accessory with a soft varnish, so the face behind them stops mirroring the sky (0 = off, the default)
+skin_terminator = 0  # worms' skin: a broad warm-red band where it turns away from the sun, as film skin does (0 = off, the default; 1 = normal, up to 3)
 hair_sheen = 0  # worms' hair (wumrt_characters.ini "hair"): a broad anisotropic band of sun and sky and a stronger rim, so an afro reads as hair (0 = off, the default; 1 = normal, up to 3)
 contact_shadow = 2   # worms: soft dark patch where they touch the ground (0 = off, the default; 2 judged good; < 0 = debug view)
 contact_reach = 20   # how close, in world units
@@ -1629,14 +1630,13 @@ run, so how the band looks on real cuts is not verified yet.
 
 ## Shore
 
-Where the sea meets the land, five settings in `wumrt.ini`, each 0 (off) by default, strength
+Where the sea meets the land, four settings in `wumrt.ini`, each 0 (off) by default, strength
 0..1. They work on the game's own light blue sea (`water_style` stays 0) and only change the
 terrain (`Landscape.cg`, `RtShore` from `patch_shaders.py`):
 
 ```
-shore_wet = 0     # a band of wet, darker sand just above the sea, with a ragged top; reaches higher where waves run up
-shore_foam = 0    # a thin, broken foam line riding the waves up and down the beach, plus a faint line where the last wave reached
-shore_gloss = 0   # soft reflection on the wet band: sky light by Fresnel and a broad sun highlight
+shore_wet = 0     # a band of wet, darker ground just above the sea, with a ragged top; reaches higher where waves run up
+shore_foam = 0    # round chunky foam clumps on the waterline of beaches (shallow slopes only), none narrower than ~3.5 px
 shore_sheen = 0   # wet-look sheen on rock (steep terrain) near the waterline, following its bumps
 caustics = 0      # moving caustic light on the seabed under shallow water (fades out by about 22 units deep)
 ```
@@ -1644,12 +1644,15 @@ caustics = 0      # moving caustic light on the seabed under shallow water (fade
 How: at each traced terrain draw `wumrt.c` gives the shader three planes from the view matrix
 (`rtShoreX/Y/Z`), so that from the eye-space position it already has it gets the world x and z and
 the height above the sea plane (`rt_water_height()`, the height the tracer uses for the sea).
-`rtShore` = (time, wet, foam, gloss), `rtShore2` = (sheen, caustics, sea present). The waves are a
+`rtShore` = (time, wet, foam, unused), `rtShore2` = (sheen, caustics, sea present). The waves are a
 slow swash, about +-1.5 units, whose phase travels along the shore; the shapes are big soft value
 noise in world space (chunky, not fine). Caustics are a fixed four-step pattern, lit by the traced
 sun at the seabed, and only show where the game's see-through sea lets the seabed be seen. Rock is
-terrain steeper than about 50 degrees. A worm is about 15 units tall: the wet band reaches 3.5 to
-6 units above the sea.
+terrain steeper than about 50 degrees. A worm is about 15 units tall: the wet band reaches 1.5 to
+3.5 units above the sea (more where the waves run up). Foam: one clump per 6-unit cell, sized and
+placed along the ground from the waterline, on slopes under about 20-37 degrees; its size in screen
+pixels comes from the derivatives of the world position, and clumps under ~3.5 px fade out.
+`shore_gloss` was dropped on 2026-12-03 (no visible gain on Dragon, Apple Core or Grave Danger).
 
 ## Known limits
 

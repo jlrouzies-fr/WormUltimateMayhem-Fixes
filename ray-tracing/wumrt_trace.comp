@@ -82,7 +82,7 @@ uniform vec4 uCloud;                    // moss: cloud shadows: x = strength (0 
 uniform vec4 uSunCut;
 // textures/perf (sun_probe_n): x = how many sun probe rays decide "fully lit / fully shadowed"
 // before the rest of the samples are traced (0 = 4, as before; 2 or 3 = fewer).
-uniform vec4 uSunN;
+uniform vec4 uSunN;    // y = 1 (sun_probe_guard): fewer probes only where last frame's sun here was uniform
 uniform vec4 uGiRate;                   // x = 1, 2 or 4: share of the pixel blocks that trace sky rays each frame is 1/x
 
 // ---- moss: cloud shadows ----------------------------------------------------------------
@@ -772,6 +772,14 @@ void main()
             // sun_probes: fewer probes first where last frame was all lit or all shadowed here.
             int early = probes;
             float hs = -1.0;
+            // sun_probe_guard: the history test for the shortcut (no history: no shortcut)
+            int probes4 = min(samples, 4);
+            bool sunGuard = uSunN.y > 0.5 && probes < probes4;
+            float hg = -1.0;
+            if (sunGuard && uGi.x > 0.5) {
+                hg = prevSunUniform(uEye + d * t);
+                if (hg >= 0.0) hg = min(hg / max(cloudLight(p), 0.05), 1.0);
+            }
             if (uSunCut.x > 0.5 && uSunCut.x < float(probes) && uGi.x > 0.5) {
                 // The stored sun includes the cloud shadows (they drift slowly): judge it without them.
                 hs = prevSunUniform(uEye + d * t);
@@ -787,8 +795,13 @@ void main()
                     lit *= float(samples) / float(early);
                     break;
                 }
-                if (s == samples - probes && (lit == 0.0 || lit == float(probes))) {
+                if (s == samples - probes && (lit == 0.0 || lit == float(probes))
+                    && (!sunGuard || (lit == 0.0 && hg >= 0.0 && hg < 0.02) || (lit == float(probes) && hg > 0.98))) {
                     lit *= float(samples) / float(probes);
+                    break;
+                }
+                if (sunGuard && s == samples - probes4 && (lit == 0.0 || lit == float(probes4))) {
+                    lit *= float(samples) / float(probes4);       // the guard said no: 4 probes decide, as before
                     break;
                 }
             }
