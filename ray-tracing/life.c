@@ -555,6 +555,15 @@ void life_apply(GLuint scene, u32 w, u32 h, int rgba8)
     X.runs++;
 }
 
+void life_new_match(void)
+{
+    int i, n = 0;
+    for (i = 0; i < MAX_SCORCH; i++) { n += scorch[i].used; scorch[i].used = 0; }
+    test_slot = -1;
+    test_replace = 1;
+    if (n) rt_log("life: new match: %d scorch marks cleared", n);
+}
+
 void life_frame_end(void)
 {
     frame_counter++;
