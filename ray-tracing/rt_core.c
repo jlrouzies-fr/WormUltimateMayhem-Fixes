@@ -16,6 +16,7 @@
 #include <sys/stat.h>
 #include "rt.h"
 #include "fx.h"
+#include "life.h"
 
 struct rt_stats rt_stats;
 
@@ -312,10 +313,12 @@ static struct {
     GLint u_sun_col, u_sky_gain, u_fallback, u_gi, u_prev_vp, u_prev_eye, u_albedo, u_sky_atlas, u_sky_tint;
     GLint u_gi_rate;
     int hold; double held_drift;                    /* hold_drift (rt_set_hold) */
+    int glasses_fix;                                /* glasses_fix (rt_set_glasses_fix) */
     GLint u_cloud; float cloud[3];                 /* moss: cloud shadows: strength, size, speed (rt_set_clouds) */
     int sun_probes; GLint u_sun_cut;                /* textures: fewer sun probes where history is uniform (rt_set_sun_probes) */
     int gpu_profile;                                /* textures: GPU time per pass (rt_set_gpu_profile) */
     GLuint pq[6]; u32 pq_issued; int pq_pending; double pq_sum[6]; int pq_n;
+    int sun_probe_n; GLint u_sun_n;                 /* textures: sun probe rays (rt_set_sun_probe_n) */
     int gi_rate; float gi_far;                      /* cheaper indirect light: see rt_set_gi_rate */
     int gi_res;                                     /* 2: sky and bounce rays at a quarter of the pixels (gires_ready) */
     GLuint gprog; int g_failed; GLint g_eye, g_base, g_dx, g_dy, g_res, u_gi_res;
@@ -612,6 +615,8 @@ static struct layer_mat {
     float coat;                     /* clear coat (wumrt_materials.ini 6th column, 0..1): toy plastic, car paint */
     float shell_h, shell_d;         /* grass or moss: relative height and blade density (0 = no shells) */
     int terrain_logged;
+    float cutout;                   /* moss: share of see-through texels (alpha < 0.5), from the 128-px copy */
+    int alpha_logged;               /* moss: shell_skip_alpha = 2 logged its decision */
     u32 kind;                       /* what the terrain is made of (scatter.c: SK_*), 0 = not listed */
     float scat_d;                   /* rock or sand: how many stones, relative to the setting */
     u32 chr;                        /* on the characters (wumrt_characters.ini): 1 skin, 2 skin with the eyes, 3 eye */
@@ -647,7 +652,7 @@ static void load_characters(void)
         u32 h;
         if (sscanf(line, " %8x %15[a-z]", &h, kind) != 2) continue;
         char_tex[n_chars].hash = h;
-        char_tex[n_chars].kind = !strcmp(kind, "skin") ? 1 : !strcmp(kind, "face") ? 2 : !strcmp(kind, "eye") ? 3 : !strcmp(kind, "foliage") ? 4 : !strcmp(kind, "accessory") ? 5 : !strcmp(kind, "hair") ? 6 : 0;
+        char_tex[n_chars].kind = !strcmp(kind, "skin") ? 1 : !strcmp(kind, "face") ? 2 : !strcmp(kind, "eye") ? 3 : !strcmp(kind, "foliage") ? 4 : !strcmp(kind, "accessory") ? 5 : !strcmp(kind, "hair") ? 6 : !strcmp(kind, "glasses") ? 7 : 0;
         if (char_tex[n_chars].kind) n_chars++;
     }
     fclose(f);
@@ -706,12 +711,18 @@ static void layer_material_reset(u32 layer, u32 hash)
 {
     struct layer_mat *m = &mats[layer];
     u32 i;
+    int glasses;
     if (!overrides_loaded) { load_overrides(); load_surfaces(); load_characters(); }
     memset(m, 0, sizeof *m);
     m->rough = 1.0f;
     m->hash = hash;
     for (i = 0; i < n_chars; i++)
         if (char_tex[i].hash == hash) { m->chr = char_tex[i].kind; break; }
+    /* glasses (a worm's lenses, star frames, eye whites; wumrt_materials.ini lists them as mirror
+       glass or glossy plastic, which mirrors the sky over the face): with glasses_fix an accessory
+       with a soft varnish; without it, as before (not a character texture) */
+    glasses = m->chr == 7;
+    if (glasses) m->chr = R.glasses_fix ? 5 : 0;
     for (i = 0; i < n_surfaces; i++)
         if (surfaces[i].hash == hash) {
             m->kind = surfaces[i].kind;
@@ -727,6 +738,12 @@ static void layer_material_reset(u32 layer, u32 hash)
             m->from_file = 1;
             break;
         }
+    if (glasses && R.glasses_fix) {
+        if (m->rough < 0.35f) m->rough = 0.35f;
+        if (m->refl > 0.2f) m->refl = 0.2f;
+        if (m->coat > 0.4f) m->coat = 0.4f;
+        m->from_file = 1;
+    }
     mats_dirty = 1;
 }
 
@@ -1025,6 +1042,21 @@ int rt_shell(u32 tex, float *out)
        colours; with tracing off nobody else does. */
     if (!layer_of_tex[tex] && (!gl_init() || !layer_for_texture(tex))) return 0;
     m = &mats[layer_of_tex[tex]];
+    {   /* textures: a new match = the first terrain draw after menus or loading screens (no terrain
+           for 60 frames or 3 s; the pause menu still draws it). Its textures are logged again, after a
+           marker line, so one game start can list several levels (surfaces.py matches). */
+        static u32 last_frame, match;
+        static double last_us;
+        double now = qpc_us();
+        if (!match || R.frame - last_frame > 60 || now - last_us > 3e6) {
+            u32 k;
+            match++;
+            for (k = 0; k < MAX_LAYERS; k++) mats[k].terrain_logged = 0;
+            rt_log("rt: terrain: match %u starts (frame %u, after %u frames / %.1f s without terrain)",
+                   match, R.frame, match > 1 ? R.frame - last_frame : 0, match > 1 ? (now - last_us) * 1e-6 : 0.0);
+        }
+        last_frame = R.frame; last_us = now;
+    }
     if (!m->terrain_logged) {
         m->terrain_logged = 1;
         rt_log("rt: terrain texture %08x%s", m->hash, m->shell_h > 0 ? " (shell layers)" : "");
@@ -1034,6 +1066,25 @@ int rt_shell(u32 tex, float *out)
     if (m->shell_h <= 0) return 0;
     out[0] = m->shell_h; out[1] = m->shell_d;
     return 1;
+}
+
+/* moss: shell_skip_alpha = 2. Called for a draw made with alpha test or blending on: 1 if its
+   texture has see-through parts (more than 1% of texels with alpha < 0.5: a foliage card) or is
+   unknown, 0 if it is opaque (a ground drawn with alpha state on). Logged once per texture. */
+int rt_tex_see_through(u32 tex)
+{
+    struct layer_mat *m;
+    int skip;
+    if (!tex || tex >= 65536) return 1;
+    if (!layer_of_tex[tex] && (!gl_init() || !layer_for_texture(tex))) return 1;
+    m = &mats[layer_of_tex[tex]];
+    skip = m->cutout > 0.01f;
+    if (!m->alpha_logged) {
+        m->alpha_logged = 1;
+        rt_log("rt: alpha-state draw, texture %08x: %.1f%% see-through -> shells %s", m->hash, m->cutout * 100,
+               skip ? "skipped" : "kept");
+    }
+    return skip;
 }
 
 /* grade (post.c / grade.c): a terrain texture's hash, to recognise the level. */
@@ -1106,6 +1157,11 @@ static u32 layer_for_texture(u32 tex)
                 else { TM->hash[tex] = hash; TM->known[tex] = 1; }
             }
             layer_material_reset(layer, hash);
+            {   /* moss: how see-through the texture is (shell_skip_alpha = 2) */
+                u32 i, holes = 0;
+                for (i = 0; i < LAYER_SIZE * LAYER_SIZE; i++) holes += dst[i * 4 + 3] < 128;
+                mats[layer].cutout = (float)holes / (float)(LAYER_SIZE * LAYER_SIZE);
+            }
         }
         load_replacements(tex, mats[layer].hash);
         glGetIntegerv(GL_TEXTURE_BINDING_2D_ARRAY, &prev_arr);
@@ -2440,6 +2496,7 @@ static int load_program(void)
     R.u_fallback = gl.GetUniformLocation(prog, "uFallback");
     R.u_gi = gl.GetUniformLocation(prog, "uGi");
     R.u_gi_rate = gl.GetUniformLocation(prog, "uGiRate");
+    R.u_sun_n = gl.GetUniformLocation(prog, "uSunN");
     R.u_sun_cut = gl.GetUniformLocation(prog, "uSunCut");
     R.u_gi_res = gl.GetUniformLocation(prog, "uGiRes");
     R.u_cloud = gl.GetUniformLocation(prog, "uCloud");
@@ -2660,6 +2717,128 @@ void rt_set_capsules(const float *caps, int n)
                    n ? caps[0] : 0.0f, n ? caps[1] : 0.0f, n ? caps[2] : 0.0f, n ? caps[4] : 0.0f, n ? caps[5] : 0.0f, n ? caps[6] : 0.0f,
                    n ? caps[3] : 0.0f, R.char_contact);
     }
+}
+
+/* B4 prop_contact (smoke stream): the props nearest the camera as footprint boxes for the
+   tracer (wumrt_trace.comp, uProps). A prop is an instance whose texture is neither terrain
+   nor a character's, 1.5 to 70 units tall and at most 90 across. Its footprint is the world
+   box of its corners measured along its own horizontal axis (so a turned crate fits), one
+   box per prop even when it is drawn in parts. Fades out towards prop_contact_far. */
+#define MAX_PROPS 24
+static struct { float s, reach, bleed, skirt, far_d; } PRC = { 0, 6, 0.5f, 4, 400 };
+static float props_data[MAX_PROPS * 16];
+static int props_n;
+static u32 props_frame = 0xffffffffu;
+static GLuint props_prog;
+static GLint props_u[3];
+static int props_layer[MAX_PROPS];
+
+void rt_set_props(float strength, float reach, float bleed, float skirt, float far_dist)
+{
+    PRC.s = strength; PRC.reach = reach > 0.5f ? reach : 0.5f; PRC.bleed = bleed < 0 ? 0 : bleed;
+    PRC.skirt = skirt < 0 ? 0 : skirt; PRC.far_d = far_dist > 50 ? far_dist : 50;
+}
+
+static void props_collect(const double *eye)
+{
+    float dist[MAX_PROPS];
+    int n = 0, j, k, c;
+    u32 i;
+    if (props_frame == R.frame) return;
+    props_frame = R.frame;
+    for (i = 0; i < R.ninst; i++) {
+        const struct inst *in = &R.inst[i];
+        const float *m = in->model;
+        float lo[3] = { 1e30f, 1e30f, 1e30f }, hi[3] = { -1e30f, -1e30f, -1e30f }, cxz[8][2];
+        float ax0, ax1, al, cx, cz, hu = 0, hv = 0, h, d, dx, dy, dz, *o;
+        if (!in->layer || in->layer >= MAX_LAYERS || mats[in->layer].terrain_logged || mats[in->layer].chr) continue;
+        for (c = 0; c < 8; c++) {
+            float p[3] = { c & 1 ? in->hi[0] : in->lo[0], c & 2 ? in->hi[1] : in->lo[1], c & 4 ? in->hi[2] : in->lo[2] }, w[3];
+            for (k = 0; k < 3; k++) {
+                w[k] = p[0] * m[0 * 4 + k] + p[1] * m[1 * 4 + k] + p[2] * m[2 * 4 + k] + m[3 * 4 + k];
+                if (w[k] < lo[k]) lo[k] = w[k];
+                if (w[k] > hi[k]) hi[k] = w[k];
+            }
+            cxz[c][0] = w[0]; cxz[c][1] = w[2];
+        }
+        h = hi[1] - lo[1];
+        if (h < 1.5f || h > 70.0f) continue;
+        cx = 0.5f * (lo[0] + hi[0]); cz = 0.5f * (lo[2] + hi[2]);
+        dx = cx - (float)eye[0]; dy = 0.5f * (lo[1] + hi[1]) - (float)eye[1]; dz = cz - (float)eye[2];
+        d = sqrtf(dx * dx + dy * dy + dz * dz);
+        if (d > PRC.far_d) continue;
+        ax0 = m[0]; ax1 = m[2];                 /* the prop's own x axis, seen from above */
+        if (ax0 * ax0 + ax1 * ax1 < 0.09f * (m[0] * m[0] + m[1] * m[1] + m[2] * m[2])) { ax0 = m[8]; ax1 = m[10]; }
+        al = sqrtf(ax0 * ax0 + ax1 * ax1);
+        if (al < 1e-6f) continue;
+        ax0 /= al; ax1 /= al;
+        for (c = 0; c < 8; c++) {
+            float u = (cxz[c][0] - cx) * ax0 + (cxz[c][1] - cz) * ax1, v = (cxz[c][1] - cz) * ax0 - (cxz[c][0] - cx) * ax1;
+            if (fabsf(u) > hu) hu = fabsf(u);
+            if (fabsf(v) > hv) hv = fabsf(v);
+        }
+        if (hu + hv < 1.5f || hu > 45.0f || hv > 45.0f) continue;
+        for (j = 0; j < n; j++) {               /* the same prop drawn in parts: one box */
+            o = &props_data[j * 16];
+            if (fabsf(o[0] - cx) < 1.5f && fabsf(o[1] - cz) < 1.5f && fabsf(o[6] - lo[1]) < 1.5f) break;
+        }
+        if (j < n) continue;
+        if (n < MAX_PROPS) j = n++;
+        else {                                  /* full: replace the farthest if this one is nearer */
+            int fj = 0;
+            for (j = 1; j < MAX_PROPS; j++) if (dist[j] > dist[fj]) fj = j;
+            if (d >= dist[fj]) continue;
+            j = fj;
+        }
+        dist[j] = d; props_layer[j] = (int)in->layer;
+        o = &props_data[j * 16];                /* column-major mat4: [0] [1] [2] [3] = 4 floats each */
+        o[0] = cx; o[1] = cz; o[2] = ax0; o[3] = ax1;
+        o[4] = hu; o[5] = hv; o[6] = lo[1]; o[7] = hi[1];
+        if (in->color) {
+            o[8] = (float)(in->color & 255) / 255.0f; o[9] = (float)(in->color >> 8 & 255) / 255.0f;
+            o[10] = (float)(in->color >> 16 & 255) / 255.0f;
+        } else o[8] = o[9] = o[10] = 0.5f;
+        o[11] = cx * 0.0137f + cz * 0.0291f; o[11] -= floorf(o[11]);
+        o[12] = d > 0.75f * PRC.far_d ? (PRC.far_d - d) / (0.25f * PRC.far_d) : 1.0f;
+        o[13] = o[14] = o[15] = 0;
+    }
+    props_n = n;
+    {
+        static u32 calls;
+        static float logged_s;
+        if (PRC.s != logged_s) { logged_s = PRC.s; calls = 0; }    /* log at once when the setting changes */
+        if ((calls++ % 900) == 0) {
+            /* all of them, nearest first: bottom centre X Y Z (for lookat.py), size across x deep x tall,
+               distance, texture (the same texture = the same kind of prop: pick one standing on the ground) */
+            char near_s[MAX_PROPS * 90] = "";
+            int used[MAX_PROPS] = { 0 }, len = 0, q, b;
+            const float *pp;
+            for (q = 0; q < n; q++) {
+                for (b = -1, j = 0; j < n; j++) if (!used[j] && (b < 0 || dist[j] < dist[b])) b = j;
+                used[b] = 1; pp = &props_data[b * 16];
+                len += snprintf(near_s + len, sizeof near_s - len, " | %.1f %.1f %.1f (%.0fx%.0fx%.0f, %.0f away, tex %08x)",
+                                pp[0], pp[6], pp[1], 2 * pp[4], 2 * pp[5], pp[7] - pp[6], dist[b], mats[props_layer[b]].hash);
+                if (len >= (int)sizeof near_s) break;
+            }
+            rt_log("rt: prop_contact %.2f: %d props near the camera (of %u instances)%s%s", PRC.s, n, R.ninst,
+                   n ? "; nearest" : " - none found", near_s);
+        }
+    }
+}
+
+static void props_upload(const double *eye, int tex)
+{
+    int on = tex && PRC.s != 0;
+    if (props_prog != R.prog) {
+        props_prog = R.prog;
+        props_u[0] = gl.GetUniformLocation(R.prog, "uProp");
+        props_u[1] = gl.GetUniformLocation(R.prog, "uProps");
+        props_u[2] = gl.GetUniformLocation(R.prog, "uNProps");
+    }
+    if (on) props_collect(eye);
+    if (props_u[0] >= 0) gl.Uniform4f(props_u[0], on ? PRC.s : 0.0f, PRC.reach, PRC.bleed, PRC.skirt);
+    if (on && props_n && props_u[1] >= 0) gl.UniformMatrix4fv(props_u[1], props_n, GL_FALSE, props_data);
+    if (props_u[2] >= 0) gl.Uniform1i(props_u[2], on ? props_n : 0);
 }
 
 float rt_mesh_extent(const struct rt_draw *d)
@@ -3160,6 +3339,7 @@ static int trace(struct cam *c)
         gl.Uniform4f(R.u_sky, (float)R.sky_rays, gi ? 1e30f : R.sky_dist, gi ? 2.0f : R.bounce > 0 ? 1.0f : 0.0f,
                      R.accum > 0 ? (float)(R.frame & 63) : 0.0f);
         gl.Uniform4f(R.u_sun_cut, hist ? (float)R.sun_probes : 0.0f, 0.0f, 0.0f, 0.0f);   /* textures: sun_probes */
+        gl.Uniform4f(R.u_sun_n, (float)R.sun_probe_n, 0.0f, 0.0f, 0.0f);   /* textures: sun_probe_n */
         gl.Uniform4f(R.u_gi_rate, 1.0f, 0.0f, 0.0f, 0.0f);    /* set again below when there is history */
         {   /* moss: cloud shadows drift with the time (wrapped so the floats keep their precision) */
             double secs = qpc_us() * 1e-6, drift = R.cloud[2] * secs;
@@ -3179,6 +3359,7 @@ static int trace(struct cam *c)
         gl.UniformMatrix4fv(R.u_caps, 8, GL_FALSE, caps_data);
         gl.Uniform4f(R.u_leaf, tex && R.leaf_on ? 1.0f : 0.0f, R.leaf_depth > 0.01f ? R.leaf_depth : 0.01f, 0.0f, 0.0f);
         gl.Uniform1i(R.u_ncaps, tex && R.char_contact != 0 ? caps_n : 0);
+        props_upload(eye, tex);                 /* B4 prop_contact (smoke stream) */
         if (tex) {
             if (!R.buf_mat) { gl.GenBuffers(1, &R.buf_mat); mats_dirty = 1; }
             if (mats_dirty) {
@@ -3366,9 +3547,11 @@ static int trace(struct cam *c)
                 memcpy(fv.prev_vp, c->prev_vp, 64); memcpy(fv.prev_eye, c->prev_eye, 12);
                 fv.tlas_count = R.tlas_count; fv.frame = R.frame; fv.main_prog = R.prog;
                 fv.defines = R.big_stacks ? "#define MESH_STACK 56\n#define TOP_STACK 32\n" : "";
+                memcpy(fv.sun, rt_stats.sun, 12); memcpy(fv.sun_col, R.sun_col, 12);
                 PQ_BEGIN(4);
                 fx_trace(&fv);
                 PQ_END();
+                life_trace(&fv);        /* life.c: particles placed + sun-tested (main view only) */
             }
         }
 #undef RAYS
@@ -3683,6 +3866,16 @@ void rt_set_denoise(int passes)
 
 /* moss: cloud shadows over everything the sun lights: strength 0..1 (0 = off), size of a cloud
    in world units, drift speed in world units a second. */
+/* characters: worms' glasses and eye whites (wumrt_characters.ini "glasses") as an accessory with a
+   soft varnish (1) or as listed in wumrt_materials.ini (0) */
+void rt_set_glasses_fix(int on)
+{
+    u32 i;
+    if (on == R.glasses_fix) return;
+    R.glasses_fix = on;
+    for (i = 2; i < LY.used; i++) layer_material_reset(i, mats[i].hash);
+}
+
 void rt_set_hold(int on)
 {
     if (!on) R.held_drift = -1;
@@ -3712,6 +3905,11 @@ void rt_set_gpu_profile(int on)
 {
     if (!on) R.pq_pending = 0;
     R.gpu_profile = on != 0;
+}
+
+void rt_set_sun_probe_n(int n)
+{
+    R.sun_probe_n = n >= 2 && n <= 3 ? n : 0;
 }
 
 void rt_set_gi_rate(int rate, float far_dist)

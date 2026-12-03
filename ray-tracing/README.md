@@ -199,7 +199,8 @@ grass_wind = 0        # wind sway of the shells and the border tufts (0 = still,
 grass_patches = 0     # painted colour patches over the grass (0 = one flat green, 1 = full)
 moss_rock = 0         # short moss cushions on up-facing rock (0 = off)
 shell_foot = 0        # 1 = a blade takes the traced light at its own foot (meant to stop shadows flickering on the grass)
-shell_skip_alpha = 0  # 1 = no shell layers on alpha-tested or blended terrain draws (stops a square of blades on foliage cards; main's ini sets 1)
+shell_skip_alpha = 0  # 1 = no shell layers on alpha-tested or blended terrain draws (stops a square of blades on foliage cards; main's ini sets 1); 2 = only where the texture is see-through, so an opaque ground drawn with alpha on keeps its grass (This Game Does Dragon)
+shell_calm = 0        # N: far blades (under about N pixels a cell) fade to an even tone, no specks or tip glints (0 = off, try 10)
 flowers = 0           # sparse chunky flower clusters on grass (density, 0 = off)
 mushrooms = 0         # sparse mushroom clusters on grass
 seashells = 0         # a few sea shells on sand
@@ -214,9 +215,15 @@ skin_translucency = 1 # worms: warm light through thin parts, traced (0 = off, t
 skin_depth = 4  # world units of worm that let 1/e of that light through (a worm is about 10 across)
 rim_light = 1   # worms: soft rim of sky or back light along their outline (0 = off, the default)
 catchlights = 1 # worms: the glint painted in their pupils shown at full brightness (0 = off, the default)
+glasses_fix = 0 # worms' glasses and eye whites (wumrt_characters.ini "glasses", listed as mirror glass / glossy plastic): 1 = an accessory with a soft varnish, so the face behind them stops mirroring the sky (0 = off, the default)
 hair_sheen = 0  # worms' hair (wumrt_characters.ini "hair"): a broad anisotropic band of sun and sky and a stronger rim, so an afro reads as hair (0 = off, the default; 1 = normal, up to 3)
 contact_shadow = 2   # worms: soft dark patch where they touch the ground (0 = off, the default; 2 judged good; < 0 = debug view)
 contact_reach = 20   # how close, in world units
+prop_contact = 0     # B4: props (crates, barrels, mines, fences, graves) sit in a soft band of shade (0 = off, the default; < 0 = debug view)
+prop_contact_reach = 6   # band width beyond the foot (world units; wider for taller props)
+prop_contact_bleed = 0.5 # how much of the prop's colour the band takes
+prop_contact_skirt = 4   # height of the darker foot on the prop itself (at most 35% of its height)
+prop_contact_far = 400   # only props this close to the camera (24 nearest), fading out over the last quarter
 foliage_glow = 0     # leaves and grass cut-outs glow warm green with the sun behind them (0 = off, the default; < 0 = debug view)
 foliage_wrap = 0     # soft light wrap on foliage (0 = off, the default)
 foliage_depth = 40   # world units of leafy mass that let 1/e of the light through
@@ -771,6 +778,18 @@ off by default.
   -1` paints the occlusion as red light instead. No measurable cost (16 capsules, trace time
   unchanged at 6.7 ms at 480x270). (A first version counted sky rays that hit a worm; from the
   ground those never registered as worm hits, cause not found, so it was replaced.)
+- `prop_contact` (B4, smoke stream): film-style grounding for props. Each frame the harness takes
+  the (at most 24) props nearest the camera: traced instances whose texture is neither terrain nor
+  a character's, 1.5 to 70 units tall and at most 90 across, one footprint box per prop (measured
+  along the prop's own horizontal axis, so a turned crate fits; parts of one prop share one box).
+  In the tracer every ground point near a prop's bottom (facing up) gets a soft band of shade
+  around the foot (lobed, `prop_contact_reach` wide, wider for taller props), the prop's own sides
+  a darker foot up to a scalloped line (`prop_contact_skirt`), and the band a little of the
+  prop's average colour (`prop_contact_bleed`, scaled by the sun's colour, so it stays dark at
+  night). Like `contact_shadow` it darkens sky and bounce light (here or in `gi_res = 2`'s fill)
+  and 30% of that the sun; analytic, so free of noise; the strongest prop wins at a point (no
+  doubling). `prop_contact = -1` shows the band as green light. Cost: a loop over 24 boxes per
+  traced pixel with a distance cull, and a CPU pass over this frame's instances (8 corners each).
 
 The harness gives the object shaders `rtChar` = (kind: 1 skin, 2 face, 3 eye; light wrap; rim;
 light through) and `rtChar2` = (catchlight strength, the world's up direction in eye space) per

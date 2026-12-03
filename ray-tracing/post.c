@@ -26,6 +26,7 @@
 #include "rt.h"
 #include "post.h"
 #include "atmos.h"
+#include "life.h"
 #include "motion.h"         /* motion-blur stream: camera motion blur */
 
 #define GL_COMPUTE_SHADER 0x91B9
@@ -603,6 +604,7 @@ static void run_post(void)
     save_state(&sv);
     ensure_textures(G.sw, G.sh);
     atmos_apply(G.scene_tex, G.sw, G.sh, o8);       /* atmos.c: haze before bloom and the tone curve */
+    life_apply(G.scene_tex, G.sw, G.sh, o8);        /* life.c: scorch, embers, motes, leaves, fireflies */
     if (S.timer && !G.query) pg.GenQueries(1, &G.query);
     if (S.timer && G.query && !G.query_pending) pg.BeginQuery(GL_TIME_ELAPSED, G.query);
     {

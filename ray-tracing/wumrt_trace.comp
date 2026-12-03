@@ -67,6 +67,12 @@ uniform vec4 uChar;                     // characters: x = 1: trace through skin
                                         // character, w = its reach (world units)
 uniform mat4 uCaps[8];                 // characters as capsules, two per matrix: columns = end A (xyz, radius), end B
 uniform int uNCaps;                     // how many (0 = no contact shadow)
+// B4 prop_contact (smoke stream, rt_core.c props_collect): props as footprint boxes, one per matrix:
+// [0] centre x, centre z, own axis x, z (unit); [1] half length, half width, bottom y, top y;
+// [2] colour rgb, seed; [3] x = fade (far away)
+uniform mat4 uProps[24];
+uniform int uNProps;
+uniform vec4 uProp;                     // x strength (0 = off, < 0 debug), y reach, z colour bleed, w foot height
 uniform vec4 uReflect;                  // x = 1: trace what the sea mirrors, y = 1: and what glossy surfaces mirror, z = strength of that, w = 1: smooth normals (see main)
 uniform mat4 uPrevVP;                   // last frame's view * projection
 uniform vec3 uPrevEye;
@@ -74,6 +80,9 @@ uniform vec4 uCloud;                    // moss: cloud shadows: x = strength (0 
 // textures/perf (sun_probes): x = 1 or 2: where last frame's sun here was fully lit or fully
 // shadowed, that many probe rays decide when they agree with it (else the usual four, then all).
 uniform vec4 uSunCut;
+// textures/perf (sun_probe_n): x = how many sun probe rays decide "fully lit / fully shadowed"
+// before the rest of the samples are traced (0 = 4, as before; 2 or 3 = fewer).
+uniform vec4 uSunN;
 uniform vec4 uGiRate;                   // x = 1, 2 or 4: share of the pixel blocks that trace sky rays each frame is 1/x
 
 // ---- moss: cloud shadows ----------------------------------------------------------------
@@ -426,7 +435,7 @@ vec2 octEncode(vec3 n)
     return e;
 }
 
-#ifdef FX_PASS
+#if defined(FX_PASS)
 // ---- light from effects (fx.c, wumrt_fx.comp) ------------------------------------------
 // Compiled from this same file with FX_PASS defined, as its own dispatch after the main
 // trace: for every pixel the main trace found a surface for, one shadow ray towards a random
@@ -484,6 +493,95 @@ void main()
         }
     }
     imageStore(uFxVis, pix, vis);
+}
+#elif defined(LIFE_PASS)
+// ---- living light (life.c, wumrt_life.comp) ---------------------------------------------
+// One thread per particle (8 work groups of 64): its place this frame is a hash of its number
+// and the time, wrapped into a box anchored in the world around the view's focus (the box
+// follows the camera, the particles stay put and fade at its faces). Motes and leaves trace
+// one sun shadow ray each, so they glint only where the sun reaches them.
+struct Mote { vec4 p; vec4 c; vec4 x; };   // p: position, radius; c: colour, kind (1 mote, 2 firefly, 3 leaf); x: angle, aspect, sun, alpha
+layout(std430, binding = 9) writeonly buffer LifeBuf { Mote motes[]; };
+uniform vec4 uLife;     // motes, fireflies, time (s), night 0..1
+uniform vec4 uLife2;    // focus point, box width
+uniform vec4 uLife3;    // mote size, firefly size, mote brightness, firefly brightness
+uniform vec4 uLife4;    // leaves, leaf size
+
+uint lhash(uint x) { x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16; return x; }
+float lrand(uint id, uint k) { return float(lhash(id * 9781u + k * 6271u + 1u) & 0xffffffu) / 16777216.0; }
+
+void main()
+{
+    uint id = gl_WorkGroupID.x * 64u + gl_LocalInvocationIndex;
+    if (id >= 512u) return;
+    int nm = int(uLife.x), nf = int(uLife.y), nl = int(uLife4.x);
+    int i = int(id);
+    Mote m;
+    m.p = vec4(0.0); m.c = vec4(0.0); m.x = vec4(0.0);
+    int kind = i < nm ? 1 : i < nm + nf ? 2 : i < nm + nf + nl ? 3 : 0;
+    if (kind == 0) { motes[id] = m; return; }
+    float t = uLife.z;
+    vec3 F = uLife2.xyz;
+    float W = uLife2.w;
+    vec3 r = vec3(lrand(id, 1u), lrand(id, 2u), lrand(id, 3u));
+    vec3 ph = vec3(lrand(id, 4u), lrand(id, 5u), lrand(id, 6u)) * 6.2831853;
+    vec3 B, lo, drift;
+    if (kind == 1) {            // motes: a slow breeze, each bobbing on its own
+        B = vec3(W, W * 0.35, W);
+        lo = F - vec3(0.5 * W, 0.08 * W, 0.5 * W);
+        drift = vec3(5.0, 0.0, 2.0) * t
+              + vec3(sin(t * 0.31 + ph.x) * 7.0, sin(t * 0.47 + ph.y) * 4.0 + t * (r.x - 0.4) * 0.8, cos(t * 0.23 + ph.z) * 7.0);
+    } else if (kind == 2) {     // fireflies: lazy loops low over the ground
+        B = vec3(W * 0.7, 40.0, W * 0.7);
+        lo = F - vec3(0.35 * W, 6.0, 0.35 * W);
+        drift = vec3(sin(t * (0.2 + 0.2 * r.y) + ph.x) * 16.0, sin(t * (0.5 + 0.4 * r.z) + ph.y) * 5.0,
+                     cos(t * (0.17 + 0.2 * r.x) + ph.z) * 16.0) + vec3(0.6, 0.0, 0.3) * t;
+    } else {                    // leaves: falling, swaying side to side
+        B = vec3(W, W * 0.45, W);
+        lo = F - vec3(0.5 * W, 0.05 * W, 0.5 * W);
+        float fall = 5.0 + 4.0 * r.y;
+        drift = vec3(4.0 * t + sin(t * 1.3 + ph.x) * 6.0, -fall * t, 1.5 * t + cos(t * 1.1 + ph.z) * 5.0);
+    }
+    // world-anchored: the copy of the tiled pattern that falls inside the box
+    vec3 q = mod(r * B + drift - lo, B);
+    vec3 p = lo + q;
+    vec3 f = q / B;
+    vec3 e = smoothstep(vec3(0.0), vec3(0.1), f) * (1.0 - smoothstep(vec3(0.9), vec3(1.0), f));
+    float fade = e.x * e.y * e.z;
+    float size = kind == 1 ? uLife3.x * (0.7 + 0.6 * r.z) : kind == 2 ? uLife3.y : uLife4.y * (0.8 + 0.4 * r.x);
+    m.p = vec4(p, size);
+    float sunVis = 1.0;
+    if (fade > 0.003) {
+        // Only over land: pollen, leaves and fireflies belong near plants and ground, not
+        // over the open sea or the void around the level (ground within reach below).
+        vec3 unused;
+        float below = kind == 2 ? 70.0 : 110.0;
+        if (traceScene(p, vec3(0.0, -1.0, 0.0), below, true, unused) <= 0.0) fade = 0.0;
+    }
+    if (kind != 2 && fade > 0.003) {
+        vec3 unused;
+        sunVis = traceScene(p, uSun, 1e30, true, unused) > 0.0 ? 0.0 : 1.0;
+    }
+    if (kind == 1) {
+        float tw = 0.7 + 0.3 * sin(t * (2.0 + 2.0 * r.y) + ph.x);           // a slow glint
+        m.c = vec4(uSunCol * (0.55 * uLife3.z * tw * mix(0.08, 1.0, sunVis)), 1.0);
+        m.x = vec4(0.0, 1.0, sunVis, fade);         // day/night: wumrt_life.comp
+    } else if (kind == 2) {
+        float cyc = fract(t * (0.25 + 0.2 * r.x) + r.y);
+        float pulse = smoothstep(0.0, 0.12, cyc) * (1.0 - smoothstep(0.25, 0.5, cyc));
+        m.c = vec4(vec3(0.75, 1.0, 0.25) * (2.5 * uLife3.w), 2.0);
+        m.x = vec4(0.0, 1.0, 0.0, fade * pulse);
+    } else {
+        vec3 tint = mix(vec3(0.45, 0.62, 0.16), vec3(0.85, 0.48, 0.12), step(0.55, r.z));   // green or autumn orange
+        vec3 light = uSunCol * (sunVis * 0.9) + vec3(0.25, 0.28, 0.32);                     // sun + a little sky
+        m.c = vec4(tint * light, 3.0);
+        // tumbling: a slow turn in the picture plane, and a flip about the leaf's long axis
+        // (its width is |flip|, its sign says which face shows: the underside is paler)
+        float turn = t * (0.4 + 0.6 * r.x) * (r.y > 0.5 ? 1.0 : -1.0) + ph.y;
+        float flip = cos(t * (1.8 + 2.4 * r.x) + ph.z);
+        m.x = vec4(turn, flip, sunVis, fade);
+    }
+    motes[id] = m;
 }
 #else
 
@@ -669,7 +767,7 @@ void main()
             vec3 lu = normalize(cross(uSun, abs(uSun.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0)));
             vec3 lv = cross(uSun, lu);
             float phi = 6.2831853 * ign(vec2(pix) + uParams.z * 5.588238);
-            int probes = min(samples, 4);
+            int probes = min(samples, uSunN.x > 0.5 ? clamp(int(uSunN.x), 2, 4) : 4);
             float lit = 0.0;
             // sun_probes: fewer probes first where last frame was all lit or all shadowed here.
             int early = probes;
@@ -720,8 +818,10 @@ void main()
         // that dims the sun must not depend on whether this block traces sky rays this frame
         // (uGiRate), or the patch under a worm breaks into a checkerboard of blocks.
         float cs = 1.0, csKeep = 1.0;
+        vec3 pBleed = vec3(0.0);                // B4 prop_contact: the prop's colour in its band
+        float pDebug = -1.0;
         // (Only with sky rays on, as before: with them off the tracer gives plain sun visibility.)
-        bool csOn = skyRays > 0 && uChar.z != 0.0 && uNCaps > 0 && (mats[2 * int(pLayer)].w < 0.5 || (mats[2 * int(pLayer)].w > 3.5 && mats[2 * int(pLayer)].w < 4.5));
+        bool csOn = skyRays > 0 && ((uChar.z != 0.0 && uNCaps > 0) || (uProp.x != 0.0 && uNProps > 0)) && (mats[2 * int(pLayer)].w < 0.5 || (mats[2 * int(pLayer)].w > 3.5 && mats[2 * int(pLayer)].w < 4.5));
         if (csOn) {
             for (int k = 0; k < 16; k++) {
                 if (k >= uNCaps) break;
@@ -742,6 +842,48 @@ void main()
             // blob also takes part of the sun away there: a soft dark patch where a worm
             // touches the ground, as in an animated film (its true shadow is traced as before).
             if (uChar.z > 0.0) vis *= mix(1.0, cs, 0.7);
+            // B4 prop_contact (smoke stream): props sit in a soft, chunky band of shade on the
+            // ground around their foot (lobed, wider for taller props), their own foot is a
+            // little darker up to a scalloped line, and the band takes a little of the prop's
+            // colour. Analytic like the worms' blob, so free of noise; the strongest prop wins
+            // (no doubling where props or parts of one prop overlap).
+            if (uProp.x != 0.0 && uNProps > 0) {
+                float pOcc = 0.0;
+                vec3 pCol = vec3(0.0);
+                for (int k = 0; k < 24; k++) {
+                    if (k >= uNProps) break;
+                    mat4 pm = uProps[k];
+                    vec2 rel = p.xz - pm[0].xy;
+                    float hgt = pm[1].w - pm[1].z;
+                    float reach = uProp.y * (0.7 + 0.3 * min(hgt / 15.0, 2.0));
+                    float cull = pm[1].x + pm[1].y + reach * 1.3;
+                    if (dot(rel, rel) > cull * cull) continue;
+                    vec2 q = vec2(dot(rel, pm[0].zw), dot(rel, vec2(-pm[0].w, pm[0].z)));
+                    vec2 e = abs(q) - pm[1].xy;
+                    float dOut = length(max(e, vec2(0.0))) + min(max(e.x, e.y), 0.0);
+                    float above = p.y - pm[1].z;
+                    float ang = atan(q.y, q.x) + pm[2].w * 6.2831853;
+                    float occ = 0.0;
+                    if (dOut > 0.0) {
+                        // the ground round the foot: facing up, near the height of the prop's bottom
+                        float lobe = 1.0 + 0.16 * sin(ang * 3.0) + 0.08 * sin(ang * 5.0 + 1.7);
+                        float t = clamp(dOut / (reach * lobe), 0.0, 1.0);
+                        float near = 1.0 - smoothstep(0.15 * hgt + 1.5, 0.35 * hgt + 4.0, abs(above));
+                        occ = (1.0 - t) * (1.0 - t) * near * clamp(n.y * 1.5, 0.0, 1.0);
+                    } else if (n.y < 0.75 && above > -1.0) {
+                        // the prop's own foot (its sides, not its top), up to a scalloped line
+                        float sh = min(uProp.w, 0.35 * hgt) * (0.65 + 0.35 * abs(sin(ang * 7.0 + 0.6 * sin(ang * 3.0))));
+                        occ = 0.75 * (1.0 - smoothstep(0.35 * sh, sh, above));
+                    }
+                    occ *= pm[3].x;
+                    if (occ > pOcc) { pOcc = occ; pCol = pm[2].rgb; }
+                }
+                float pKeep = 1.0 - min(0.55 * abs(uProp.x) * pOcc, 0.9);
+                cs *= pKeep;                            // sky and bounce light (here or in wumrt_gires.comp)
+                vis *= mix(1.0, pKeep, 0.3);            // and a little of the sun, so it reads on open ground
+                pBleed = pCol * uSunCol * (0.25 * uProp.z * pOcc);
+                if (uProp.x < 0.0) pDebug = pOcc;
+            }
         }
         bool skipGi = false;
         if (skyRays > 0 && uGiRate.x > 1.5) {
@@ -801,6 +943,8 @@ void main()
                 if (uChar.z < 0.0)                  // debug view (contact_shadow < 0): the occlusion as red light
                     bounce = vec3(1.0 - csKeep, 0.0, 0.0) * 2.0;
             }
+            bounce += pBleed;                       // B4 prop_contact: a little of the prop's colour
+            if (pDebug > 0.0) bounce += vec3(0.0, pDebug, 0.0) * 2.0;     // prop_contact < 0: the band as green light
         }
 
         // What the surface mirrors, if its material is glossy enough to show it: one ray
