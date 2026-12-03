@@ -189,9 +189,10 @@ static int g_state;
 static struct {
     HGLRC ctx;
     GLuint tprog, for_main;     /* LIFE_PASS variant of the tracer, and the tracer program it was made for */
-    GLuint prog[3][2];          /* wumrt_life.comp [pass 1 decals, pass 2 splats, pass 0 night][rgba16f, rgba8] */
+    GLuint prog[4][2];          /* wumrt_life.comp [pass 1 decals, pass 2 splats, pass 0 night, pass 4 pick][rgba16f, rgba8] */
     GLuint pbuf, sbuf;          /* particles, scorch marks */
     GLuint day;                 /* 1x1 RGBA32F: measured night (PASS 0) */
+    GLuint pick;                /* 1x1 RGBA32F: surface under the test mark's view point (PASS 4) */
     int failed, tfailed;
     u32 frame_area, frame_id, placed_frame;     /* the largest camera traced this frame = the main view */
     int nmotes, nff, nleaves, night_known; float night;
@@ -239,6 +240,10 @@ static int init(void)
         glGenTextures(1, &X.day);
         glBindTexture(GL_TEXTURE_2D, X.day);
         TexStorage2D(GL_TEXTURE_2D, 1, 0x8814 /* RGBA32F */, 1, 1);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 1, 1, GL_RGBA, GL_FLOAT, zero4);
+        glGenTextures(1, &X.pick);
+        glBindTexture(GL_TEXTURE_2D, X.pick);
+        TexStorage2D(GL_TEXTURE_2D, 1, 0x8814, 1, 1);
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 1, 1, GL_RGBA, GL_FLOAT, zero4);
         glBindTexture(GL_TEXTURE_2D, (GLuint)prev);
     }
@@ -325,13 +330,14 @@ void life_trace(const struct fx_view *v)
 /* ---- on the scene texture -------------------------------------------------------------- */
 static int programs(void)
 {
-    static const char *defs[3][2] = { { "#define PASS 1\n", "#define PASS 1\n#define OUT_RGBA8 1\n" },
+    static const char *defs[4][2] = { { "#define PASS 1\n", "#define PASS 1\n#define OUT_RGBA8 1\n" },
                                       { "#define PASS 2\n", "#define PASS 2\n#define OUT_RGBA8 1\n" },
-                                      { "#define PASS 0\n", "#define PASS 0\n#define OUT_RGBA8 1\n" } };
+                                      { "#define PASS 0\n", "#define PASS 0\n#define OUT_RGBA8 1\n" },
+                                      { "#define PASS 4\n", "#define PASS 4\n#define OUT_RGBA8 1\n" } };
     int a, b;
     if (X.failed) return 0;
     if (X.prog[0][0]) return 1;
-    for (a = 0; a < 3; a++)
+    for (a = 0; a < 4; a++)
         for (b = 0; b < 2; b++)
             if (!(X.prog[a][b] = rt_compile_compute("wumrt_life.comp", defs[a][b]))) {
                 rt_log("life: wumrt_life.comp failed to compile; off until reload");
@@ -409,10 +415,39 @@ void life_apply(GLuint scene, u32 w, u32 h, int rgba8)
     {
         /* scorch_test: one mark where the view looks, to judge scorch and embers without a blast */
         if (S.scorch_test > 0 && test_replace) {
-            float cd = rt_center_distance(), d[3], l = 0, at[3];
+            float cd = rt_center_distance(), d[3], l = 0, at[3], v[4] = { 0, 0, 0, 0 };
+            /* the surface seen beside the pause box (left, a little below the middle): one
+               GPU read of the traced mask, read back once, at placement only */
+            if (X.pick && X.prog[3][0]) {
+                GLint pu = 0, pt = 0;
+                GLuint p4 = X.prog[3][0];
+                glGetIntegerv(GL_ACTIVE_TEXTURE, &pu);
+                G.ActiveTexture(GL_TEXTURE0 + LF_UNIT);
+                glGetIntegerv(GL_TEXTURE_BINDING_2D, &pt);
+                glBindTexture(GL_TEXTURE_2D, mask);
+                G.UseProgram(p4);
+                { GLint lc = G.GetUniformLocation(p4, "uMaskTex"); if (lc >= 0) G.Uniform1i(lc, LF_UNIT); }
+                set4(p4, "uMask", (float)mw, (float)mh, 0, 0);
+                set3(p4, "uEye", eye); set3(p4, "uBase", base); set3(p4, "uDx", dx); set3(p4, "uDy", dy);
+                set4(p4, "uPickAt", 0.2f, 0.32f, 0, 0);
+                G.BindImageTexture(3, X.pick, 0, GL_FALSE, 0, 0x88B9 /* WRITE_ONLY */, 0x8814);
+                G.DispatchCompute(1, 1, 1);
+                G.MemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | 0x100 /* TEXTURE_UPDATE */);
+                G.BindImageTexture(3, 0, 0, GL_FALSE, 0, GL_READ_ONLY, 0x8814);
+                glBindTexture(GL_TEXTURE_2D, X.pick);
+                glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_FLOAT, v);
+                glBindTexture(GL_TEXTURE_2D, (GLuint)pt);
+                G.ActiveTexture((GLenum)pu);
+            }
+            if (v[3] > 0.5f) {
+                life_note_explosion(v, S.scorch_test, -1.0f);
+                test_replace = 0;
+                rt_log("life: test scorch r %.0f ON the surface at %.1f %.1f %.1f (left of the pause box); placed again at every settings change",
+                       S.scorch_test, v[0], v[1], v[2]);
+            }
             for (k = 0; k < 3; k++) { d[k] = base[k] + dx[k] * 0.5f + dy[k] * 0.5f; l += d[k] * d[k]; }
             l = (float)sqrt(l);
-            if (cd > 1 && cd < 2000 && l > 1e-6f) {
+            if (test_replace && cd > 1 && cd < 2000 && l > 1e-6f) {
                 /* left of the middle (the pause box covers the middle), at the same height */
                 float rl = (float)sqrt(dx[0] * dx[0] + dx[2] * dx[2]);
                 for (k = 0; k < 3; k++) at[k] = eye[k] + d[k] / l * cd;
