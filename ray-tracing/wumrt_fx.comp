@@ -28,6 +28,7 @@ uniform int uMode;
 uniform vec3 uEye, uBase, uDx, uDy;     // ray through pixel (x, y): uBase + x*uDx + y*uDy - uEye
 uniform vec4 uFx;                       // x = lights, y = how many have shadow rays, z = strength, w = cap (fx_cap, 0 = none)
 uniform vec4 uReset;                    // per shadowed light: 1 = its history belongs to another light
+uniform vec4 uCap2;                     // x = fx_cap_day: the cap's share where the indirect light is daylight-bright
 uniform vec4 uHist;                     // x = smallest share of the new frame, y = 1 if last frame's images can be used
 uniform mat4 uPrevVP;
 uniform vec3 uPrevEye;
@@ -143,15 +144,19 @@ void compose(ivec2 pix, ivec2 size)
         e += l;
     }
     e *= uFx.z;
+    vec4 cur = imageLoad(uLight, pix);
     if (uFx.w > 0.0) {
         // fx_cap: a soft ceiling on the effect light one surface point gets (in the units of the
         // indirect light, the game's ambient is ~0.5). It works on the luminance and scales the
         // colour with it, so a wall by a blast stays warm and textured instead of going white.
+        // By day (the indirect light already bright, sunlit grass near the top of the tone
+        // curve) the ceiling drops to fx_cap_day of it, or the lit grass flattens to yellow.
+        float day = smoothstep(0.15, 0.45, dot(cur.rgb, vec3(0.2126, 0.7152, 0.0722)));
+        float cap = uFx.w * mix(1.0, clamp(uCap2.x, 0.05, 1.0), day);
         float l = dot(e, vec3(0.2126, 0.7152, 0.0722));
-        if (l > 1e-4) e *= uFx.w * (1.0 - exp(-l / uFx.w)) / l;
+        if (l > 1e-4) e *= cap * (1.0 - exp(-l / cap)) / l;
     }
     if (dot(e, LUM) < 1e-4) return;
-    vec4 cur = imageLoad(uLight, pix);
     imageStore(uLight, pix, vec4(cur.rgb + e, cur.a));
 }
 
