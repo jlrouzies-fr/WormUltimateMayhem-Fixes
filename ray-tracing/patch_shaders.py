@@ -1014,6 +1014,40 @@ float4 RtReflSmooth( sampler2D rtRefl, float2 uv, float2 texel )
 	return tex2D( rtRefl, uv );
 }
 
+// textures (refl_linear = 3): a 3 x 3 tent over the reflection texels that show the sea, around uv;
+// a from the nearest of them. texel = one reflection texel in screen uv.
+float4 RtReflWide( sampler2D rtRefl, float2 uv, float2 texel )
+{
+	float2 st = uv / texel - 0.5f;
+	float2 c = floor( st + 0.5f );
+	float4 nearest = float4( 0, 0, 0, 0 );
+	float bestW = -1;
+	float3 sum = float3( 0, 0, 0 );
+	float ws = 0;
+	for ( int j = -1; j <= 1; j++ )
+	{
+		for ( int i = -1; i <= 1; i++ )
+		{
+			float2 d = c + float2( i, j ) - st;
+			float w = max( 1.5f - abs( d.x ), 0 ) * max( 1.5f - abs( d.y ), 0 );
+			float4 t = tex2D( rtRefl, ( c + float2( i, j ) + 0.5f ) * texel );
+			if ( t.a > 0.5f && w > 0 )
+			{
+				sum += t.rgb * w;
+				ws += w;
+				if ( w > bestW )
+				{
+					bestW = w;
+					nearest = t;
+				}
+			}
+		}
+	}
+	if ( ws > 0 )
+		return float4( sum / ws, nearest.a );
+	return tex2D( rtRefl, uv );
+}
+
 // wumrt: stylised sea (water_style)
 float4 RtWaterStyle( float4 rtWater, float4 rtR, float4 rtR0, float fres, float3 game, float3 nm,
                      float3 eye, float2 uv, float time, sampler2D nmap )
@@ -1287,7 +1321,12 @@ if p.exists():
         "\tif ( rtParams.x > 0.5f )\n\t{\n"
         "\t\tfloat2 rtUv = inWPos.xy * rtParams.yz;\n"
         "\t\tfloat4 rtR;\n"
-        "\t\tif ( rtParams.x > 1.5f )\n\t\t{\n"
+        "\t\tif ( rtParams.x > 3.5f )\n\t\t{\n"
+        "\t\t\t// textures (refl_linear = 3): x = 4 + reflection size / view size; half the ripple offset\n"
+        "\t\t\tfloat2 rtTx = rtParams.yz / max( rtParams.x - 4.0f, 0.01f );\n"
+        "\t\t\trtR = RtReflWide( rtRefl, rtUv + vCombinedNormalMap.xy * 0.01f, rtTx );\n"
+        "\t\t\tif ( rtR.a < 0.5f )\n\t\t\t\trtR = RtReflWide( rtRefl, rtUv, rtTx );\n"
+        "\t\t}\n\t\telse if ( rtParams.x > 1.5f )\n\t\t{\n"
         "\t\t\t// textures (refl_linear = 1): x = 2 + reflection size / view size\n"
         "\t\t\tfloat2 rtTx = rtParams.yz / max( rtParams.x - 2.0f, 0.01f );\n"
         "\t\t\trtR = RtReflSmooth( rtRefl, rtUv + vCombinedNormalMap.xy * 0.02f, rtTx );\n"

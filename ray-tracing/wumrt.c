@@ -1424,7 +1424,7 @@ static void before_draw(u32 kind, GLenum mode, u32 first, u32 count, GLenum ityp
             float info[4] = { 0, 0, 0, 1 };
             GLuint rtex = rt_water_reflection(info);
             if (rtex || fp->refl_last) {
-                real_cgGLSetParameter4f(fp->p_rt_params, rtex ? (refl_smooth_on && info[3] < 0.999f ? 2.0f + info[3] : 1.0f) : 0.0f,
+                real_cgGLSetParameter4f(fp->p_rt_params, rtex ? (refl_smooth_on && info[3] < 0.999f ? (refl_smooth_on == 3 ? 4.0f : 2.0f) + info[3] : 1.0f) : 0.0f,
                                         info[0], info[1], info[2]);   /* textures: x = 2 + ratio: smooth sea lookup */
                 if (fp->p_rt_water) {
                     float s[3];
@@ -2321,8 +2321,8 @@ static void read_settings(void)
     rt_set_gi_rate(gi_rate, gi_far);
     rt_set_sun_probe_n(ini_sun_probe_n);
     light_edge_on = ini_light_edge; ini_light_edge = 0;
-    refl_smooth_on = ini_refl_linear == 1;
-    rt_set_refl_linear(ini_refl_linear); ini_refl_linear = 0;
+    refl_smooth_on = ini_refl_linear == 1 || ini_refl_linear == 3 ? ini_refl_linear : 0;   /* 1, 3: in the water shader */
+    rt_set_refl_linear(ini_refl_linear == 2 ? 2 : 0); ini_refl_linear = 0;                 /* 2: hardware bilinear */
     rt_set_sun_probe_guard(ini_sun_probe_guard); ini_sun_probe_guard = 0;
     rt_set_gi_reach(ini_gi_reach); ini_gi_reach = 0;
     ini_sun_probe_n = 0;
