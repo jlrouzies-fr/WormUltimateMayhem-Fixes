@@ -56,6 +56,7 @@
 #define IAT_cgGLBindProgram  0x8156ec
 #define IAT_cgUpdateProgramParameters 0x8156a8
 #define IAT_cgGLSetParameter4f 0x8156cc
+#define IAT_cgGLSetParameter1f 0x8156c8
 #define IAT_cgGLEnableTextureParameter 0x8156dc
 #define IAT_cgGLSetTextureParameter 0x8156e0
 #define IAT_cgGLDisableProfile 0x8156c0
@@ -96,6 +97,9 @@ static void settings_poll(void);
 static u32 freecam_command(u32 mode);
 static u32 frame_cap;
 static u32 frame_gpu_us;       /* textures: frame_timer's last 60-frame mean, for the control block */
+static float sky_floor_on, ini_sky_floor;   /* textures: sky_floor (share of the game's ambient kept) */
+static int ini_upsample, ini_upsample_post;
+static int ini_filter_lowres = -1;       /* film-post: filter_lowres (rt_set_filter_lowres) */                /* film-post: upsample (rt_set_upsample) */
 static int light_edge_on, ini_light_edge, ini_refl_linear, refl_smooth_on;   /* textures: light_edge (RtLight edge-aware coarse mask) */
 static u32 *frame_cap_kept;         /* the loader keeps it across core reloads */
 
@@ -177,6 +181,7 @@ static float water_style;   /* stylised sea in water.cg: depth colour, shore foa
 /* Where the sea meets the land (Landscape.cg RtShore): wet darker band, foam line riding the
    waves, soft reflection on the wet band, sheen on wet rock, caustics on the shallow seabed. */
 static float shore_wet, shore_foam, shore_gloss, shore_sheen, caustics;
+static float shell_sea;   /* textures r15: no shell blades under the sea (rtShore2.w) */
 static float wind_time(void);
 /* hold_drift = 1: everything that moves with the clock while the game is paused (cloud shadows,
    wind on the grass and the shore, the auto exposure) stays as it is, so shots taken one after
@@ -579,6 +584,25 @@ static void __cdecl my_cgGLSetMatrixParameterfr(void *param, const float *m)
 }
 
 static int fc_check_left;            /* log the corrected sun direction this many more times */
+
+/* hold_drift also holds the game's own sea: water.cg animates its ripples and whitecaps with the
+   uniform pausedTime, which runs on while the game is paused, so two shots of a paused view
+   differed on the water. While hold_drift is on, pausedTime keeps the value it had when the hold
+   began (textures, round 15: off/on review pairs of the shore foam and caustics). */
+static void (__cdecl *real_cgGLSetParameter1f)(void *, float);
+static void __cdecl my_cgGLSetParameter1f(void *param, float x)
+{
+    static int held_on;
+    static float held;
+    if (hold_drift) {
+        const char *name = p_cgGetParameterName ? p_cgGetParameterName(param) : NULL;
+        if (name && !strcmp(name, "pausedTime")) {
+            if (!held_on) { held = x; held_on = 1; }
+            x = held;
+        }
+    } else held_on = 0;
+    real_cgGLSetParameter1f(param, x);
+}
 
 static void __cdecl my_cgGLSetParameter3f(void *param, float x, float y, float z)
 {
@@ -1083,6 +1107,7 @@ static void sky_uniforms(struct prog *vp, struct prog *fp, int on)
     lum = 0.3f * col[0] + 0.59f * col[1] + 0.11f * col[2];
     night = (col[2] - col[0] - 0.1f) * 4.0f + (0.45f - lum) * 2.0f;
     night = night < 0 ? 0 : night > 1 ? 1 : night;
+    night = post_sky_night(col, night);    /* grade.c level_looks: the lighting preset's own night */
     t = (float)(GetTickCount() % 2000000u) * 0.001f;
     real_cgGLSetParameter4f(fp->p_sky[0], sky_style, sky_clouds, t, night);
     real_cgGLSetParameter4f(fp->p_sky[1], r[0], r[1], r[2], r[3]);
@@ -1424,7 +1449,7 @@ static void before_draw(u32 kind, GLenum mode, u32 first, u32 count, GLenum ityp
             float info[4] = { 0, 0, 0, 1 };
             GLuint rtex = rt_water_reflection(info);
             if (rtex || fp->refl_last) {
-                real_cgGLSetParameter4f(fp->p_rt_params, rtex ? (refl_smooth_on && info[3] < 0.999f ? 2.0f + info[3] : 1.0f) : 0.0f,
+                real_cgGLSetParameter4f(fp->p_rt_params, rtex ? (refl_smooth_on && info[3] < 0.999f ? (refl_smooth_on >= 3 ? 4.0f : 2.0f) + info[3] : 1.0f) : 0.0f,
                                         info[0], info[1], info[2]);   /* textures: x = 2 + ratio: smooth sea lookup */
                 if (fp->p_rt_water) {
                     float s[3];
@@ -1522,7 +1547,8 @@ static void before_draw(u32 kind, GLenum mode, u32 first, u32 count, GLenum ityp
             fp->p_rt_params, 1.0f, inv[0], inv[1], msize[3]);
         if (fp->p_rt_params2)
             real_cgGLSetParameter4f(
-                fp->p_rt_params2, msize[0] * inv[0] < 0.999f ? (light_edge_on >= 2 ? 3.0f : light_edge_on ? 2.0f : 1.0f) : 0.0f, msize[0], msize[1], msize[2]);
+                fp->p_rt_params2, ((msize[0] * inv[0] < 0.999f || rt_upsample_on()) ? (light_edge_on >= 2 ? 3.0f : light_edge_on ? 2.0f : 1.0f) : 0.0f) + sky_floor_on * 0.1f,
+                msize[0], msize[1], msize[2]);   /* textures: the fraction carries sky_floor / 10 */
         if (fp->p_rt_char) {
             /* rtChar = (what this draw is on the worms: 0 nothing, 1 skin, 2 skin holding the eyes,
                3 an eye; light wrap; rim light; light through thin parts), rtChar2 = (catchlight
@@ -1574,7 +1600,7 @@ static void before_draw(u32 kind, GLenum mode, u32 first, u32 count, GLenum ityp
                 /* Shore (water stream): planes that give, from the eye-space position the shader
                    has (point -> eye), the world x, the height above the sea and the world z:
                    value = w - dot(inPos, xyz), from the view matrix's rows (row vectors). */
-                float wy = 0, on = shore_wet + shore_foam + shore_gloss + shore_sheen + caustics;
+                float wy = 0, on = shore_wet + shore_foam + shore_gloss + shore_sheen + caustics + shell_sea;
                 int sea = rt_water_height(&wy) && (vp->have & 2) && on > 0;
                 const float *m = vp->view;
                 int r;
@@ -1584,7 +1610,7 @@ static void before_draw(u32 kind, GLenum mode, u32 first, u32 count, GLenum ityp
                     if (fp->p_rt_shore[r]) real_cgGLSetParameter4f(fp->p_rt_shore[r], a[0], a[1], a[2], w);
                 }
                 if (fp->p_rt_shore[3]) real_cgGLSetParameter4f(fp->p_rt_shore[3], wind_time(), shore_wet, shore_foam, shore_gloss);
-                real_cgGLSetParameter4f(fp->p_rt_shore[4], shore_sheen, caustics, sea ? 1.0f : 0.0f, 0);
+                real_cgGLSetParameter4f(fp->p_rt_shore[4], shore_sheen, caustics, sea ? 1.0f : 0.0f, shell_sea);
             }
             if (fp->p_rt_refl) {
                 GLuint rtex = rt_last_reflection();
@@ -2169,7 +2195,7 @@ static void read_settings(void)
     float gi_far = 0.0f;
     float spec_strength = 1.0f, bump = 0.0f, clearcoat = 0.0f;
     int smooth = 1, shells = 0, ftimer = 0, hud = 0;
-    float wstyle = 0, sh5[5] = { 0, 0, 0, 0, 0 };
+    float wstyle = 0, sh5[5] = { 0, 0, 0, 0, 0 }, ssea = 0;
     float sh_height = 3.5f, sh_density = 0.3f, sh_width = 0.45f;
     int sh_shadow = 0;
     float gr_wind = 0, gr_patches = 0, mr = 0, sh_foot = 0, sh_calm = 0, sh_smooth = 0, sh_skip = 0;
@@ -2212,6 +2238,7 @@ static void read_settings(void)
         else if (!strcmp(name, "samples")) samples = (int)v;
         else if (!strcmp(name, "radius")) radius = v;
         else if (!strcmp(name, "filter")) filter = (int)v;
+        else if (!strcmp(name, "filter_lowres")) ini_filter_lowres = (int)v;   /* film-post */
         else if (!strcmp(name, "scale")) scale = v;
         else if (!strcmp(name, "max_megapixels")) max_mp = v;
         else if (!strcmp(name, "sandbox")) sandbox = v != 0;
@@ -2227,7 +2254,10 @@ static void read_settings(void)
         else if (!strcmp(name, "gi_rate")) gi_rate = (int)v;
         else if (!strcmp(name, "sun_probe_n")) ini_sun_probe_n = (int)v;
         else if (!strcmp(name, "light_edge")) ini_light_edge = (int)v;
+        else if (!strcmp(name, "sky_floor")) ini_sky_floor = v;
         else if (!strcmp(name, "refl_linear")) ini_refl_linear = (int)v;
+        else if (!strcmp(name, "upsample_post")) ini_upsample_post = (int)v;    /* film-post */
+        else if (!strcmp(name, "upsample")) ini_upsample = (int)v;              /* film-post */
         else if (!strcmp(name, "sun_probe_guard")) ini_sun_probe_guard = (int)v;
         else if (!strcmp(name, "gi_reach")) ini_gi_reach = v;
         else if (!strcmp(name, "sun_probes")) sun_probes = (int)v;
@@ -2268,6 +2298,7 @@ static void read_settings(void)
         /* shore_gloss: dropped 2026-12-03 (no visible gain in three runs); the key is ignored */
         else if (!strcmp(name, "shore_sheen")) sh5[3] = v;
         else if (!strcmp(name, "caustics")) sh5[4] = v;
+        else if (!strcmp(name, "shell_sea")) ssea = v;
         else if (!strcmp(name, "scatter")) scatter = v != 0;
         else if (!strcmp(name, "scatter_density")) sc_density = v;
         else if (!strcmp(name, "scatter_size")) sc_size = v;
@@ -2314,6 +2345,7 @@ static void read_settings(void)
     settings_started = 1;
     rt_wanted = on;
     rt_set_soft(samples, radius, filter);
+    rt_set_filter_lowres(ini_filter_lowres); ini_filter_lowres = -1;
     rt_set_scale(scale, max_mp * 1e6f);
     rt_set_sky(sky, sky_reach, sky_strength, bounce);
     rt_set_accumulate(accum);
@@ -2321,8 +2353,11 @@ static void read_settings(void)
     rt_set_gi_rate(gi_rate, gi_far);
     rt_set_sun_probe_n(ini_sun_probe_n);
     light_edge_on = ini_light_edge; ini_light_edge = 0;
-    refl_smooth_on = ini_refl_linear == 1;
+    sky_floor_on = ini_sky_floor < 0 ? 0 : ini_sky_floor > 0.9f ? 0.9f : ini_sky_floor; ini_sky_floor = 0;
+    refl_smooth_on = ini_refl_linear == 1 ? 1 : ini_refl_linear == 3 ? 3 : 0;   /* film-post: 3 = cubic over sea texels */
     rt_set_refl_linear(ini_refl_linear); ini_refl_linear = 0;
+    rt_set_upsample(ini_upsample); ini_upsample = 0;
+    rt_set_upsample_post(ini_upsample_post); ini_upsample_post = 0;
     rt_set_sun_probe_guard(ini_sun_probe_guard); ini_sun_probe_guard = 0;
     rt_set_gi_reach(ini_gi_reach); ini_gi_reach = 0;
     ini_sun_probe_n = 0;
@@ -2333,6 +2368,7 @@ static void read_settings(void)
     rt_set_clouds(cl_strength, cl_scale, cl_speed);
     rt_set_hold(hold);
     hold_drift = hold;
+    life_setting("life_hold", (float)hold);   /* the life clock holds with it (textures r15) */
     skin_term = sterm;
     rt_set_glasses_fix(gfix);
     tex_probe_on = probe; tex_probe_x = probe_x; tex_probe_y = probe_y;
@@ -2361,6 +2397,7 @@ static void read_settings(void)
     hide_hud = hud;
     water_style = wstyle;
     shore_wet = sh5[0]; shore_foam = sh5[1]; shore_gloss = sh5[2]; shore_sheen = sh5[3]; caustics = sh5[4];
+    shell_sea = ssea > 0 ? 1.0f : 0.0f;
     scatter_on = scatter;
     relief_depth = rl_depth;
     relief_shadow = rl_shadow;
@@ -2516,6 +2553,7 @@ __declspec(dllexport) int __cdecl wumrt_core_init(struct wumrt_loader *loader, s
     real_glCallList = hook_iat(IAT_glCallList, my_glCallList);
     real_cgGLSetMatrixParameterfr = hook_iat(IAT_cgGLSetMatrixParameterfr, my_cgGLSetMatrixParameterfr);
     real_cgGLSetParameter3f = hook_iat(IAT_cgGLSetParameter3f, my_cgGLSetParameter3f);
+    real_cgGLSetParameter1f = hook_iat(IAT_cgGLSetParameter1f, my_cgGLSetParameter1f);
     real_cgGLSetParameter4f = hook_iat(IAT_cgGLSetParameter4f, my_cgGLSetParameter4f);
     real_cgGLBindProgram = hook_iat(IAT_cgGLBindProgram, my_cgGLBindProgram);
     real_cgGLEnableProfile = hook_iat(IAT_cgGLEnableProfile, my_cgGLEnableProfile);

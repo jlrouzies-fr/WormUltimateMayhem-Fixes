@@ -1,0 +1,175 @@
+#version 430
+// upsample (film-post, round 15): what the tracer found, at the view's own resolution, for a
+// mask coarser than the view (scale 0.25: one traced pixel per 4 x 4 screen pixels).
+//
+// With upsample on, the tracer's camera is shifted by a different fraction of a mask pixel every
+// frame (rt_core.c: 16 positions at scale 0.25), so each mask pixel's ray lands on a different
+// screen pixel of its 4 x 4 block each frame. This pass keeps, for every screen pixel, the result
+// of the last ray that landed on that very pixel: the light of its OWN surface, at its own
+// distance. Kept results follow the scene from frame to frame (each pixel is looked up where its
+// surface was last frame, and must be found at the same distance there). The game's shaders then
+// read this texture instead of the coarse mask, so an edge between two surfaces (a beam in front
+// of a dark cavity, a leaf over grass) no longer falls to whichever of the 4 x 4 blocks is nearest.
+//
+// What a pixel gets:
+//   - the mask pixel whose ray landed on it this frame: that ray's result (fresh);
+//   - otherwise, if its own result from earlier frames is found again (same surface):
+//       mode 1: the coarse pixels around that lie on the same surface, blended as the shaders
+//               blend them today; its own kept result only where none does (edges, thin things);
+//       mode 2: its own kept result, kept within the range the coarse pixels on its surface show
+//               now (a shadow that moved away cannot linger);
+//       mode 3: its own kept result as it is (sharpest; a moving shadow can lag up to 16 frames);
+//   - otherwise (just came into view): the nearest coarse pixel, marked as not its own (w = 0).
+//   mode 4 (steady, round 15 candidate 2): every frame a little of what the coarse pixels on its
+//       surface show now (an eighth; half for its own fresh ray) is blended into its kept result,
+//       which is first held within that range widened by a margin. On a still view this settles
+//       instead of following the pattern of shifts (modes 1-3 changed every frame there).
+// x = sun, y = distance from the eye, z = sky, w = frames since its own ray (0 = not its own).
+// Bounded: at most 5 history lookups and 4 coarse taps per pixel.
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(binding = 12) uniform sampler2D uMask;       // coarse result (x sun, y distance, z sky)
+layout(binding = 13) uniform sampler2D uBounce;     // coarse indirect light (rgb)
+layout(binding = 14) uniform sampler2D uRefl;       // coarse reflection (rgb)
+layout(rgba16f, binding = 0) uniform readonly image2D uPrevM;
+layout(rgba16f, binding = 1) uniform readonly image2D uPrevB;
+layout(rgba16f, binding = 2) uniform readonly image2D uPrevR;
+layout(rgba16f, binding = 3) uniform writeonly image2D uOutM;
+layout(rgba16f, binding = 4) uniform writeonly image2D uOutB;
+layout(rgba16f, binding = 5) uniform writeonly image2D uOutR;
+
+uniform vec3 uEye, uBase, uDx, uDy;     // ray through screen pixel (x, y): uBase + x*uDx + y*uDy - uEye
+uniform mat4 uPrevVP;                   // last frame's view * projection (not shifted)
+uniform vec3 uPrevEye;
+uniform vec4 uInfo;                     // mask width, height; this frame's shift (mask pixels): rays at mask pixel + 0.5 + shift
+uniform vec4 uMode;                     // x = mode (1..3), y = 1 if last frame's textures can be used, z = oldest own result kept (frames)
+
+const float FAR = 60000.0;
+
+void main()
+{
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(uOutM);
+    if (p.x >= size.x || p.y >= size.y) return;
+    ivec2 msz = ivec2(uInfo.xy);
+    vec2 sc = uInfo.xy / vec2(size);                // mask pixels per screen pixel
+    vec2 shift = uInfo.zw;
+    vec2 mpos = (vec2(p) + 0.5) * sc;              // this pixel's centre in mask coordinates
+    ivec2 mp = clamp(ivec2(floor(mpos)), ivec2(0), msz - 1);
+
+    // 1. Fresh: the ray of mask pixel mp landed on this screen pixel this frame.
+    ivec2 lands = ivec2(floor((vec2(mp) + 0.5 + shift) / sc));
+    int mode = int(uMode.x + 0.5);
+    bool fresh = lands == p;
+    if (fresh && mode != 4) {
+        vec4 m = texelFetch(uMask, mp, 0);
+        imageStore(uOutM, p, vec4(m.xyz, m.y < FAR - 1.0 ? 1.0 : 0.0));
+        imageStore(uOutB, p, texelFetch(uBounce, mp, 0));
+        imageStore(uOutR, p, texelFetch(uRefl, mp, 0));
+        return;
+    }
+
+    // The four coarse pixels around, weighted by how near their rays landed.
+    vec2 st = mpos - 0.5 - shift;
+    ivec2 b0 = ivec2(floor(st));
+    vec2 f = st - vec2(b0);
+    vec4 tm[4];
+    float tw[4];
+    ivec2 tq[4];
+    for (int k = 0; k < 4; k++) {
+        ivec2 q = clamp(b0 + ivec2(k & 1, k >> 1), ivec2(0), msz - 1);
+        tq[k] = q;
+        tm[k] = texelFetch(uMask, q, 0);
+        tw[k] = ((k & 1) == 0 ? 1.0 - f.x : f.x) * ((k >> 1) == 0 ? 1.0 - f.y : f.y) + 0.001;
+    }
+
+    // 2. This pixel's own result from earlier frames, found where its surface was.
+    vec3 dir = normalize(uBase + uDx * float(p.x) + uDy * float(p.y) - uEye);
+    bool have = false;
+    float own = 0.0, age = 0.0;
+    vec4 hM = vec4(0.0), hB = vec4(0.0), hR = vec4(0.0);
+    if (uMode.y > 0.5) {
+        float cand[5];
+        vec4 pm0 = imageLoad(uPrevM, p);
+        cand[0] = pm0.w > 0.5 ? pm0.y : -1.0;
+        for (int k = 0; k < 4; k++) cand[k + 1] = tm[k].y;
+        for (int k = 0; k < 5; k++) {
+            float d = cand[k];
+            if (d <= 0.0 || d >= FAR - 1.0) continue;
+            vec3 P = uEye + dir * d;
+            vec4 cl = uPrevVP * vec4(P, 1.0);
+            if (cl.w <= 1e-4) continue;
+            ivec2 q = ivec2(floor((cl.xy / cl.w * 0.5 + 0.5) * vec2(size)));
+            if (q.x < 0 || q.y < 0 || q.x >= size.x || q.y >= size.y) continue;
+            vec4 pm = imageLoad(uPrevM, q);
+            if (pm.w < 0.5 || pm.w > uMode.z) continue;
+            float e = length(P - uPrevEye);
+            if (abs(pm.y - e) > 0.01 * e + 0.2) continue;
+            have = true; own = d; age = pm.w;
+            hM = pm; hB = imageLoad(uPrevB, q); hR = imageLoad(uPrevR, q);
+            break;
+        }
+    }
+
+    if (!have && fresh) {
+        vec4 m = texelFetch(uMask, mp, 0);
+        imageStore(uOutM, p, vec4(m.xyz, m.y < FAR - 1.0 ? 1.0 : 0.0));
+        imageStore(uOutB, p, texelFetch(uBounce, mp, 0));
+        imageStore(uOutR, p, texelFetch(uRefl, mp, 0));
+        return;
+    }
+    if (!have) {
+        // 3. Nothing of its own yet: the nearest coarse pixel, as it is (not its own: w = 0).
+        int best = 0;
+        for (int k = 1; k < 4; k++) if (tw[k] > tw[best]) best = k;
+        imageStore(uOutM, p, vec4(tm[best].xyz, 0.0));
+        imageStore(uOutB, p, texelFetch(uBounce, tq[best], 0));
+        imageStore(uOutR, p, texelFetch(uRefl, tq[best], 0));
+        return;
+    }
+
+    // Coarse pixels on the same surface (the shaders' own test), their blend and their range.
+    float tol = 0.03 * own + 0.25;
+    vec4 sM = vec4(0.0), sB = vec4(0.0), sR = vec4(0.0);
+    vec4 loM = vec4(1e9), hiM = vec4(-1e9), loB = vec4(1e9), hiB = vec4(-1e9), loR = vec4(1e9), hiR = vec4(-1e9);
+    float ws = 0.0;
+    for (int k = 0; k < 4; k++) {
+        if (abs(tm[k].y - own) > tol) continue;
+        vec4 bb = texelFetch(uBounce, tq[k], 0), rr = texelFetch(uRefl, tq[k], 0);
+        sM += tm[k] * tw[k]; sB += bb * tw[k]; sR += rr * tw[k]; ws += tw[k];
+        loM = min(loM, tm[k]); hiM = max(hiM, tm[k]);
+        loB = min(loB, bb); hiB = max(hiB, bb);
+        loR = min(loR, rr); hiR = max(hiR, rr);
+    }
+    vec4 oM = hM, oB = hB, oR = hR;
+    if (mode == 4) {
+        // Now: its own fresh ray, else the coarse pixels on its surface (none: its kept result).
+        vec4 cM = hM, cB = hB, cR = hR;
+        float a = 0.125;
+        if (fresh) {
+            cM = texelFetch(uMask, mp, 0); cB = texelFetch(uBounce, mp, 0); cR = texelFetch(uRefl, mp, 0);
+            a = 0.5;
+            if (abs(cM.y - own) <= tol || ws == 0.0) {
+                loM = min(loM, cM); hiM = max(hiM, cM); loB = min(loB, cB); hiB = max(hiB, cB);
+                loR = min(loR, cR); hiR = max(hiR, cR); ws = max(ws, 1e-3);
+            } else a = 0.0;                     // its ray hit something else this frame (an edge): keep
+        } else if (ws > 0.0) { cM = sM / ws; cB = sB / ws; cR = sR / ws; }
+        if (ws > 0.0) {
+            vec4 mM = 0.25 * (hiM - loM) + 0.03, mB = 0.25 * (hiB - loB) + 0.03 * hiB + 0.003,
+                 mR = 0.25 * (hiR - loR) + 0.03 * hiR + 0.003;
+            hM = clamp(hM, loM - mM, hiM + mM); hB = clamp(hB, loB - mB, hiB + mB); hR = clamp(hR, loR - mR, hiR + mR);
+        }
+        vec4 oM4 = mix(hM, cM, a);
+        imageStore(uOutM, p, vec4(oM4.x, own, oM4.z, fresh && a > 0.0 ? 1.0 : min(age + 1.0, 250.0)));
+        imageStore(uOutB, p, mix(hB, cB, a));
+        imageStore(uOutR, p, mix(hR, cR, a));
+        return;
+    }
+    if (ws > 0.0) {
+        if (mode == 1) { oM = sM / ws; oB = sB / ws; oR = sR / ws; }
+        else if (mode == 2) { oM = clamp(hM, loM, hiM); oB = clamp(hB, loB, hiB); oR = clamp(hR, loR, hiR); }
+    }
+    imageStore(uOutM, p, vec4(oM.x, own, oM.z, min(age + 1.0, 250.0)));
+    imageStore(uOutB, p, oB);
+    imageStore(uOutR, p, oR);
+}

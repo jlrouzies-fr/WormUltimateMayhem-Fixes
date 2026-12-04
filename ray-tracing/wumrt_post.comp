@@ -41,6 +41,8 @@ uniform vec4 uDark;       // dark_lift: strength (0 = off), night 0..1 (none at 
 uniform vec4 uLift;       // per-level grade (grade.c, wumrt_grades.ini): lift rgb (shadows), 1 = on
 uniform vec4 uGamma;      // per-level grade: gamma rgb (midtones), -
 uniform vec4 uGain;       // per-level grade: gain rgb, saturation
+uniform vec4 uLook;       // level_looks (grade.c): contrast (0 or 1 = none), keep_blue 0..1, keep_grey 0..1, foliage (2 only)
+uniform vec4 uLook2;      // level_looks 2: grey_tint rgb, 1 = its own path (a 2.look is active)
 
 const float FAR = 60000.0;
 
@@ -334,11 +336,51 @@ void main()
     }
     // the level's own grade (grade.c): gain, lift in the shadows, gamma, saturation
     if (uLift.w > 0.0) {
+        vec3 c0 = c;
         c *= uGain.rgb;
         c += uLift.rgb * (1.0 - smoothstep(0.0, 0.4, luma(c)));
         c = pow(max(c, vec3(0.0)), 1.0 / max(uGamma.rgb, vec3(0.2)));
         float yl = luma(c);
         c = max(yl + (c - yl) * uGain.w, vec3(0.0));
+        // level_looks: contrast around mid grey (hue kept); bluish pixels (sea, sky) and, with keep_grey,
+        // near-neutral ones that are not dark (overcast sky and sea, clouds, stone) kept as before the grade
+        if (uLook2.w > 0.0) {
+            // level_looks 2 (overcast): greys keep their hue but take the grade's brightness, foliage and wood
+            // get more colour, the rock gets contrast, the blue sea is kept, and near-white sky and sea turn
+            // blue-grey (chroma measured on sqrt(colour), close to what the eye sees). "grey" is near-neutral and
+            // not dark, or bright and not strongly coloured (High Stakes' yellow haze: run 18 turned it yellower).
+            vec3 s0 = sqrt(max(c0, vec3(0.0)));
+            float m0 = max(max(s0.r, s0.g), s0.b);
+            float chs = (m0 - min(min(s0.r, s0.g), s0.b)) / max(m0, 1e-4);
+            float y0 = luma(c0);
+            float grey = max((1.0 - smoothstep(0.04, 0.12, chs)) * smoothstep(0.03, 0.1, y0),
+                             (1.0 - smoothstep(0.4, 0.55, chs)) * smoothstep(0.35, 0.6, y0));
+            c = mix(c, c0 * (luma(c) / max(y0, 1e-6)), uLook.z * grey);
+            float warm = 1.0 - smoothstep(-0.03, 0.02, s0.b - max(s0.r, s0.g));
+            float wf = smoothstep(0.08, 0.25, chs) * (1.0 - 0.5 * smoothstep(0.5, 0.9, chs)) * warm
+                     * (1.0 - smoothstep(0.25, 0.5, y0));       // not bright haze
+            float yf = luma(c);
+            c = max(yf + (c - yf) * mix(1.0, uLook.w, wf), vec3(0.0));
+            // contrast around the frame's own mean (after exposure and tone contrast), not mid grey: a dark
+            // overcast frame is not made darker overall; greys (sky, sea, haze) keep their brightness
+            if (uLook.x > 0.0 && uLook.x != 1.0) {
+                vec4 ft = texelFetch(uFocusTex, ivec2(0), 0);
+                float pv = ft.w > 0.5 ? clamp(0.18 * pow(exp2(ft.z) * exposureOf(ft) / 0.18, uTone.y), 0.02, 0.18) : 0.18;
+                c *= mix(1.0, pow(max(luma(c), 1e-6) / pv, uLook.x - 1.0), 1.0 - grey);
+            }
+            // the blue sea keeps its colour (hue and saturation from before the grade, brightness from it)
+            c = mix(c, c0 * (luma(c) / max(y0, 1e-6)), uLook.y * smoothstep(0.08, 0.3, (c0.b - c0.r) / max(c0.b, 1e-4)));
+            c *= mix(vec3(1.0), uLook2.rgb, grey);
+        } else {
+        if (uLook.x > 0.0 && uLook.x != 1.0) c *= pow(max(luma(c), 1e-6) / 0.18, uLook.x - 1.0);
+        if (uLook.y > 0.0 || uLook.z > 0.0) {
+            float mx = max(max(c0.r, c0.g), c0.b);
+            float chroma = (mx - min(min(c0.r, c0.g), c0.b)) / max(mx, 1e-4);
+            float keep = uLook.y * smoothstep(0.08, 0.3, (c0.b - c0.r) / max(c0.b, 1e-4));
+            keep = max(keep, uLook.z * (1.0 - smoothstep(0.08, 0.2, chroma)) * smoothstep(0.03, 0.1, luma(c0)));
+            c = mix(c, c0, keep);
+        }
+        }
     }
     // vignette
     if (uGrade.y > 0.0) {

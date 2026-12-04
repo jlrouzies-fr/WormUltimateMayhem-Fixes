@@ -14,7 +14,8 @@ layout(rgba16f, binding = 4) uniform readonly image2D uMom;     // z = sun visib
 layout(rgba16f, binding = 0) uniform writeonly image2D uDst;
 
 uniform vec3 uEye, uBase, uDx, uDy;     // ray through pixel (x, y): uBase + x*uDx + y*uDy - uEye
-uniform vec4 uParams;                   // x = blur radius for the sun, y = for the sky (pixels, 0 = none)
+uniform vec4 uParams;                   // x = blur radius for the sun, y = for the sky (pixels, 0 = none),
+                                        // z = sun radius for settled pixels (>= 8 frames; < 0: as x; film-post filter_lowres)
 
 const float FAR = 60000.0;
 
@@ -47,6 +48,7 @@ void main()
     vec3 pc = pointAt(pix, c.y);
     float tol = 0.004 * c.y + 0.03;     // how far off this pixel's plane a neighbour may be
     int rSun = int(uParams.x), rSky = int(uParams.y);
+    if (uParams.z > -0.5 && frames >= 8.0) rSun = min(rSun, int(uParams.z));
     if (rSky > 0) rSky = frames < 4.0 ? rSky + 3 : frames < 12.0 ? rSky + 1 : rSky;
     int rad = min(max(rSun, rSky), 16);       // constant cap
     float sum = m.z, wsum = 1.0, skyW = 1.0;
