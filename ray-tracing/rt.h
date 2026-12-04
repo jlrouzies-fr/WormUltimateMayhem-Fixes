@@ -108,6 +108,8 @@ void rt_set_soft(int samples, float radius_degrees, int filter_radius);
    that have settled (8+ frames accumulated); -1 = off (filter as set). 0/1 at scale 0.25 keep the
    blur near scale 1's width on screen. */
 void rt_set_filter_lowres(int radius);
+void rt_set_refl_hi(int on);
+void rt_set_speck_soft(int on);
 /* Mask resolution relative to the viewport, and an upper limit on its pixel count (0 = keep
    the current limit). */
 void rt_set_scale(float scale, float max_pixels);

@@ -99,6 +99,7 @@ static u32 frame_cap;
 static u32 frame_gpu_us;       /* textures: frame_timer's last 60-frame mean, for the control block */
 static float sky_floor_on, ini_sky_floor;   /* textures: sky_floor (share of the game's ambient kept) */
 static int ini_upsample, ini_upsample_post;
+static int ini_refl_hi, ini_speck_soft;                  /* film-post: refl_hi (rt_set_refl_hi) */
 static int ini_filter_lowres = -1;       /* film-post: filter_lowres (rt_set_filter_lowres) */                /* film-post: upsample (rt_set_upsample) */
 static int light_fallback_on, ini_light_fallback;   /* film-post: light_fallback (tight RtLight fallback) */
 static int light_edge_on, ini_light_edge, ini_refl_linear, refl_smooth_on;   /* textures: light_edge (RtLight edge-aware coarse mask) */
@@ -2240,6 +2241,8 @@ static void read_settings(void)
         else if (!strcmp(name, "radius")) radius = v;
         else if (!strcmp(name, "filter")) filter = (int)v;
         else if (!strcmp(name, "filter_lowres")) ini_filter_lowres = (int)v;   /* film-post */
+        else if (!strcmp(name, "refl_hi")) ini_refl_hi = (int)v;   /* film-post */
+        else if (!strcmp(name, "speck_soft")) ini_speck_soft = (int)v;   /* film-post */
         else if (!strcmp(name, "scale")) scale = v;
         else if (!strcmp(name, "max_megapixels")) max_mp = v;
         else if (!strcmp(name, "sandbox")) sandbox = v != 0;
@@ -2348,6 +2351,8 @@ static void read_settings(void)
     rt_wanted = on;
     rt_set_soft(samples, radius, filter);
     rt_set_filter_lowres(ini_filter_lowres); ini_filter_lowres = -1;
+    rt_set_refl_hi(ini_refl_hi); ini_refl_hi = 0;
+    rt_set_speck_soft(ini_speck_soft); ini_speck_soft = 0;
     rt_set_scale(scale, max_mp * 1e6f);
     rt_set_sky(sky, sky_reach, sky_strength, bounce);
     rt_set_accumulate(accum);
