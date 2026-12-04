@@ -321,6 +321,7 @@ static struct {
     int refl_linear;                                /* textures: the sea's reflection filtered bilinearly (rt_set_refl_linear) */
     int sun_probe_guard; float gi_reach;            /* textures: rt_set_sun_probe_guard, rt_set_gi_reach */
     int sun_probe_n; GLint u_sun_n;                 /* textures: sun probe rays (rt_set_sun_probe_n) */
+    int spec_bound;                                 /* textures: rt_set_spec_bound */
     int gi_rate; float gi_far;                      /* cheaper indirect light: see rt_set_gi_rate */
     int gi_res;                                     /* 2: sky and bounce rays at a quarter of the pixels (gires_ready) */
     GLuint gprog; int g_failed; GLint g_eye, g_base, g_dx, g_dy, g_res, u_gi_res;
@@ -3430,7 +3431,11 @@ static int trace(struct cam *c)
                 u32 l;
                 for (l = 0; l < MAX_LAYERS; l++) {
                     float *g = &gpu[l * 8];
-                    g[0] = l < LY.used ? mats[l].rough : 1.0f; g[1] = mats[l].refl; g[2] = mats[l].metal; g[3] = mats[l].chr ? (float)mats[l].chr : look_code(l);
+                    g[0] = l < LY.used ? mats[l].rough : 1.0f; g[1] = mats[l].refl;
+                    if (R.spec_bound && !mats[l].from_file && !mats[l].chr) {     /* textures: spec_bound */
+                        if (g[0] < 0.6f) g[0] = 0.6f;
+                        if (g[1] > 0.15f) g[1] = 0.15f;
+                    } g[2] = mats[l].metal; g[3] = mats[l].chr ? (float)mats[l].chr : look_code(l);
                     g[4] = mats[l].emis[0]; g[5] = mats[l].emis[1]; g[6] = mats[l].emis[2]; g[7] = mats[l].coat * R.clearcoat;
                 }
                 gl.BindBuffer(GL_SHADER_STORAGE_BUFFER, R.buf_mat);
@@ -4004,6 +4009,12 @@ void rt_set_gi_reach(float reach)
 void rt_set_sun_probe_n(int n)
 {
     R.sun_probe_n = n >= 2 && n <= 3 ? n : 0;
+}
+
+void rt_set_spec_bound(int on)
+{
+    on = on != 0;
+    if (on != R.spec_bound) { R.spec_bound = on; mats_dirty = 1; }
 }
 
 void rt_set_gi_rate(int rate, float far_dist)

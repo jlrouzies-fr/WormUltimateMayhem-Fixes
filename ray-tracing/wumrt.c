@@ -95,6 +95,7 @@ static HWND game_hwnd;
 static void settings_poll(void);
 static u32 freecam_command(u32 mode);
 static u32 frame_cap;
+static int ini_spec_bound;          /* textures: spec_bound, applied and reset at each read */
 static u32 frame_gpu_us;       /* textures: frame_timer's last 60-frame mean, for the control block */
 static int light_edge_on, ini_light_edge, ini_refl_linear, refl_smooth_on;   /* textures: light_edge (RtLight edge-aware coarse mask) */
 static u32 *frame_cap_kept;         /* the loader keeps it across core reloads */
@@ -2225,6 +2226,7 @@ static void read_settings(void)
         else if (!strcmp(name, "gi_bounce")) gi_bounce = v;
         else if (!strcmp(name, "gi_tint")) gi_tint = v;
         else if (!strcmp(name, "gi_rate")) gi_rate = (int)v;
+        else if (!strcmp(name, "spec_bound")) ini_spec_bound = (int)v;
         else if (!strcmp(name, "sun_probe_n")) ini_sun_probe_n = (int)v;
         else if (!strcmp(name, "light_edge")) ini_light_edge = (int)v;
         else if (!strcmp(name, "refl_linear")) ini_refl_linear = (int)v;
@@ -2319,6 +2321,7 @@ static void read_settings(void)
     rt_set_accumulate(accum);
     rt_set_gi(gi, gi_sky, gi_bounce, gi_tint);
     rt_set_gi_rate(gi_rate, gi_far);
+    rt_set_spec_bound(ini_spec_bound); ini_spec_bound = 0;
     rt_set_sun_probe_n(ini_sun_probe_n);
     light_edge_on = ini_light_edge; ini_light_edge = 0;
     refl_smooth_on = ini_refl_linear == 1;

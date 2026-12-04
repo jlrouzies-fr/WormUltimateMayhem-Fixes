@@ -126,6 +126,9 @@ void rt_set_gi(int on, float sky_gain, float bounce_gain, float tint);
    every 2nd frame, every 4th (the rest keep their accumulated value); far_dist > 0 halves the
    sky rays of pixels farther than that (world units). */
 void rt_set_gi_rate(int rate, float far_dist);
+/* textures: spec_bound = 1: materials the tracer takes from the game (not wumrt_materials.ini, not the
+   characters) get roughness >= 0.6 and reflectivity <= 0.15, so no mirror washes a painted wall. 0 = off. */
+void rt_set_spec_bound(int on);
 /* textures: sun_probe_n = 2 or 3: that many probe rays decide whether a pixel is fully lit or fully
    shadowed before the other sun samples are traced (0 = off: 4, as before). */
 void rt_set_sun_probe_n(int n);
