@@ -782,10 +782,6 @@ static void sc_decor(struct sc_set *s, const struct sc_tri *T, const float *up, 
             float b1 = sc_rf(rs), b2 = sc_rf(rs), foot[3], uv[2], col[4];
             if (b1 + b2 > 1) { b1 = 1 - b1; b2 = 1 - b2; }
             sc_lerp_corner(T, 1 - b1 - b2, b1, b2, foot, uv, col);
-            {   /* textures r15: none on sand under the sea (the game's see-through water hides them) */
-                float wy, fy = (1 - b1 - b2) * T->w[0][1] + b1 * T->w[1][1] + b2 * T->w[2][1];
-                if (rt_water_height(&wy) && fy < wy + 0.4f) continue;
-            }
             sc_seashell(foot, T->fo, uv, rs);
             s->ndecor++;
         }
@@ -874,7 +870,7 @@ static void sc_build(struct sc_set *s, const struct sc_src *src)
     float up[3], dens = SC.density, sz = SC.size, sd = 1.0f;
     u32 i, k, layer = s->tex < 65536 ? layer_of_tex[s->tex] : 0;
     double t0 = qpc_us();
-    int grass = s->kind == SK_GRASS || s->kind == SK_MOSS, fringe = 0, spots = 0;
+    int grass = s->kind == SK_GRASS || s->kind == SK_MOSS, fringe = 0;
     sc_nv = sc_ni = 0;
     s->nstones = s->nrubble = s->ntufts = s->ndecor = 0;
     if (layer && mats[layer].scat_d > 0) sd = mats[layer].scat_d;
@@ -989,30 +985,7 @@ static void sc_build(struct sc_set *s, const struct sc_src *src)
                 (void)c;
             }
         }
-        {
-            /* Review poses (no effect on the picture): one line per build and kind giving a place
-               where the decor or the shore shows, "spot KIND X Y Z ANGLE" in world units, ANGLE =
-               the side to look from, as lookat.py takes it (open side of the slope / cliff face). */
-            u32 before = s->ndecor;
-            float wy = 0, c[3], hx = T.f[0], hz = T.f[2], hl = sqrtf(hx * hx + hz * hz), lo, hi;
-            int j;
-            sc_decor(s, &T, up, grass && !fringe, &rs);
-            for (j = 0; j < 3; j++) c[j] = (T.w[0][j] + T.w[1][j] + T.w[2][j]) * (1.0f / 3.0f);
-            lo = fminf(T.w[0][1], fminf(T.w[1][1], T.w[2][1])); hi = fmaxf(T.w[0][1], fmaxf(T.w[1][1], T.w[2][1]));
-            if (hl > 1e-4f) { hx /= hl; hz /= hl; } else { hx = 0; hz = -1; }
-            if (s->ndecor > before && s->kind == SK_SAND && !(spots & 1)) {
-                spots |= 1;
-                rt_log("rt: scatter: spot seashell %.1f %.1f %.1f %.0f", c[0], c[1], c[2], atan2f(hx, -hz) * 57.29578f);
-            }
-            if (s->ndecor > before && s->kind == SK_ROCK && !(spots & 2)) {
-                spots |= 2;
-                rt_log("rt: scatter: spot vine %.1f %.1f %.1f %.0f", c[0], hi, c[2], atan2f(hx, -hz) * 57.29578f);
-            }
-            if (!(spots & 4) && T.slope > 0.94f && rt_water_height(&wy) && lo < wy + 0.3f && hi > wy - 0.3f) {
-                spots |= 4;
-                rt_log("rt: scatter: spot beach %.1f %.1f %.1f %.0f", c[0], wy, c[2], atan2f(hx, -hz) * 57.29578f);
-            }
-        }
+        sc_decor(s, &T, up, grass && !fringe, &rs);
     }
     sc_free_geometry(s);
     if (sc_ni) {

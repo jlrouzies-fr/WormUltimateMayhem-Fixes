@@ -148,11 +148,6 @@ float RtLight( sampler2D rtMask, sampler2D rtBounce, sampler2D rtRefl, float4 rt
 	}
 	else
 		ambient = ambientCol * lerp( 1, r.z, rtParams2.w ) + diffuseCol * bounce * rtParams.w;
-	// textures (sky_floor = fraction of rtParams2.x x 10): never less than this share of the game's own
-	// ambient, so an enclosed spot the game lights (a cavity under a roof) cannot go black and speckled
-	float skyFloor = frac( rtParams2.x ) * 10.0f;
-	if ( skyFloor > 0.001f && valid > 0.5f )
-		ambient = max( ambient, ambientCol * skyFloor );
 	if ( rtParams2.x > 2.5f )		// textures: light_edge = 2, debug colours
 	{
 		if ( valid < 0.5f )
@@ -974,52 +969,7 @@ p.write_text(s, encoding="latin1", newline="")
 # blue, a soft chunky foam band rolls in where the water is shallow (shores, around rocks), and
 # the sun leaves bright glints on the ripples for the film post's bloom. The game's own water
 # brightness scales it all, so night levels stay dark. Fixed-size loops only.
-WATER_STYLE = r"""// film-post (refl_linear = 3): the sea's mirrored light through a smooth 4 x 4 cubic B-spline
-// over the reflection texels that show the sea (a > 0.5), so a 0.25 reflection has no blocks.
-// Texels that do not show the sea (land, a hull) take no part. a: from the nearest sea texel.
-float RtBs( float t, int k )
-{
-	float t2 = t * t, t3 = t2 * t;
-	return k == 0 ? ( 1 - t ) * ( 1 - t ) * ( 1 - t ) / 6.0f
-	     : k == 1 ? ( 3 * t3 - 6 * t2 + 4 ) / 6.0f
-	     : k == 2 ? ( -3 * t3 + 3 * t2 + 3 * t + 1 ) / 6.0f
-	     : t3 / 6.0f;
-}
-
-float4 RtReflCubic( sampler2D rtRefl, float2 uv, float2 texel )
-{
-	float2 st = uv / texel - 0.5f;
-	float2 b = floor( st );
-	float2 f = st - b;
-	float3 sum = float3( 0, 0, 0 );
-	float ws = 0;
-	float4 nearest = float4( 0, 0, 0, 0 );
-	float bestW = -1;
-	for ( int j = 0; j < 4; j++ )
-	{
-		float wy = RtBs( f.y, j );
-		for ( int i = 0; i < 4; i++ )
-		{
-			float4 t = tex2D( rtRefl, ( b + float2( i - 1, j - 1 ) + 0.5f ) * texel );
-			float w = RtBs( f.x, i ) * wy;
-			if ( t.a > 0.5f )
-			{
-				sum += t.rgb * w;
-				ws += w;
-				if ( w > bestW )
-				{
-					bestW = w;
-					nearest = t;
-				}
-			}
-		}
-	}
-	if ( ws > 0.05f )
-		return float4( sum / ws, nearest.a );
-	return tex2D( rtRefl, uv );
-}
-
-// textures (refl_linear = 1): the sea's mirrored light from the 4 nearest reflection texels that
+WATER_STYLE = r"""// textures (refl_linear = 1): the sea's mirrored light from the 4 nearest reflection texels that
 // show the sea, blended by distance; a (sea visible + water depth) from the nearest of them, unblended.
 // texel = size of one reflection texel in screen uv.
 float4 RtReflSmooth( sampler2D rtRefl, float2 uv, float2 texel )
@@ -1290,10 +1240,8 @@ void RtShore( float4 sx, float4 sy, float4 sz, float4 s1, float4 s2, float3 pos,
 	{
 		float d = -h;
 		float fade = saturate( d / 0.6f ) * saturate( 1 - d / 22.0f );
-		float c = RtCaustic( w * 0.12f, t * 0.6f );
-		// bounded (textures r15): at most +60% of the ground's own sunlit colour, never past it
-		float3 lit = tex * min( sunCol * sun, float3( 1, 1, 1 ) );
-		add += lit * ( 0.6f * c * fade * saturate( s2.y ) * saturate( up * 1.5f ) );
+		float c = RtCaustic( w * 0.07f, t * 0.6f );
+		add += tex * sunCol * ( sun * c * fade * 3.0f * saturate( s2.y ) * saturate( up * 1.5f ) );
 	}
 }
 """
@@ -1307,17 +1255,6 @@ assert n == 2, n
 s = s.replace("\t\t\t\t\t\tuniform float4 rtBlade,\n", "\t\t\t\t\t\tuniform float4 rtBlade,\n" + SHORE_UNIFORMS)
 rep("rtShell, rtWind, rtBlade, inTexCoord0, inPos, inNormal,",
     "rtShell, rtWind, rtBlade, rtShoreX, rtShoreY, rtShoreZ, rtShore, rtShore2, inTexCoord0, inPos, inNormal,")
-# textures r15, shell_sea (rtShore2.w): no shell blades under the sea. The ground goes on under the
-# game's see-through water; its grass shells stood up there as cyan blades. A layer is kept only
-# while its height share is under how far the blade's foot is above the waterline (0 at 0.3 units,
-# full from 2.3 units), so the blades shorten towards the water.
-rep("\t\tdiscard;\n\n\t// Test for being in shadow before doing the lighting calculations\n",
-    "\t\tdiscard;\n"
-    "\tif ( rtShore2.w > 0.5f && rtShore2.z > 0.5f && rtShell.z > 0 && rtShell.y > 0 )\n\t{\n"
-    "\t\tfloat3 rtSeaFoot = inPos + normalize( inNormal ) * ( abs( rtShell.w ) * rtShell.y );\n"
-    "\t\tfloat rtSeaH = rtShoreY.w - dot( rtSeaFoot, rtShoreY.xyz );\n"
-    "\t\tif ( rtShell.y > saturate( ( rtSeaH - 0.3f ) / 2.0f ) )\n\t\t\tdiscard;\n\t}\n"
-    "\n\t// Test for being in shadow before doing the lighting calculations\n")
 # the RtShore call goes right before the terrain fragment's final colour
 at = s.index("\n}\n\n// This function is used during the lighting pass")
 at = s.rindex("\n    outCol = ", 0, at) + 1
@@ -1340,12 +1277,7 @@ if p.exists():
         "\tif ( rtParams.x > 0.5f )\n\t{\n"
         "\t\tfloat2 rtUv = inWPos.xy * rtParams.yz;\n"
         "\t\tfloat4 rtR;\n"
-        "\t\tif ( rtParams.x > 3.5f )\n\t\t{\n"
-        "\t\t\t// film-post (refl_linear = 3): x = 4 + reflection size / view size\n"
-        "\t\t\tfloat2 rtTx = rtParams.yz / max( rtParams.x - 4.0f, 0.01f );\n"
-        "\t\t\trtR = RtReflCubic( rtRefl, rtUv + vCombinedNormalMap.xy * 0.02f, rtTx );\n"
-        "\t\t\tif ( rtR.a < 0.5f )\n\t\t\t\trtR = RtReflCubic( rtRefl, rtUv, rtTx );\n"
-        "\t\t}\n\t\telse if ( rtParams.x > 1.5f )\n\t\t{\n"
+        "\t\tif ( rtParams.x > 1.5f )\n\t\t{\n"
         "\t\t\t// textures (refl_linear = 1): x = 2 + reflection size / view size\n"
         "\t\t\tfloat2 rtTx = rtParams.yz / max( rtParams.x - 2.0f, 0.01f );\n"
         "\t\t\trtR = RtReflSmooth( rtRefl, rtUv + vCombinedNormalMap.xy * 0.02f, rtTx );\n"

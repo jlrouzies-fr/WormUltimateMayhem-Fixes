@@ -71,7 +71,6 @@ static struct {
     float night;                /* life_night: -1 measured (default), 0 force day, 1 force night */
     int smoke, smoke_loop;      /* scorch_smoke (smoke stream) */
     float smoke_time, smoke_size, smoke_alpha;
-    int hold;                   /* hold_drift (set by wumrt.c): the life clock stands still */
 } S;
 #define WISP_LIFE 4.0f          /* seconds a wisp puff rises and fades (LIFE in wumrt_life.comp PASS 3) */
 
@@ -80,7 +79,7 @@ static void defaults(void)
     memset(&S, 0, sizeof S);
     S.motes_count = 160; S.motes_size = 1.5f; S.motes_bright = 1;
     S.ff_count = 48; S.ff_size = 1.6f; S.ff_bright = 1;
-    S.leaves_count = 24; S.leaves_size = 3.0f;      /* textures r15: a few, a third of the old size */
+    S.leaves_count = 60; S.leaves_size = 6.0f;
     S.box = 260;
     S.scorch_strength = 0.8f; S.scorch_time = 300; S.scorch_size = 1;
     S.embers_time = 6; S.embers_bright = 1;
@@ -98,7 +97,7 @@ int life_setting(const char *name, float v)
 #define F(key, field) if (!strcmp(name, key)) { field = v; return 1; }
 #define I(key, field) if (!strcmp(name, key)) { field = (int)v; return 1; }
     I("motes", S.motes) I("fireflies", S.fireflies) I("leaves", S.leaves) I("scorch", S.scorch) I("embers", S.embers)
-    I("life_log", S.log) I("life_hold", S.hold)
+    I("life_log", S.log)
     F("motes_count", S.motes_count) F("motes_size", S.motes_size) F("motes_bright", S.motes_bright)
     F("fireflies_count", S.ff_count) F("fireflies_size", S.ff_size) F("fireflies_bright", S.ff_bright)
     F("leaves_count", S.leaves_count) F("leaves_size", S.leaves_size)
@@ -121,16 +120,9 @@ static u32 scorch_next;
 static float now_s(void)
 {
     static DWORD t0;
-    static float held = -1;
     DWORD t = GetTickCount();
-    float v;
     if (!t0) t0 = t;
-    v = (float)((t - t0) % 3600000u) / 1000.0f;
-    /* hold_drift (textures r15): particles, ember flicker and mark ages stand still, so the off and
-       on shots of a review pair show the same moment */
-    if (S.hold) { if (held < 0) held = v; return held; }
-    held = -1;
-    return v;
+    return (float)((t - t0) % 3600000u) / 1000.0f;
 }
 
 static int test_slot = -1;      /* the scorch_test mark's slot */

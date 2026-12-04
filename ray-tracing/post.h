@@ -30,10 +30,6 @@ void post_note_worm(const float *centre, const float *view, const float *proj);
 int post_wants_terrain(void);
 void post_note_terrain(u32 hash);
 u32 rt_terrain_hash(u32 tex);   /* rt_core.c: a terrain texture's hash, 0 if unknown */
-/* grade.c level_looks (round 15): the game's lighting preset may scale the sun and ambient colours the
-   tracer gets (rt_core.c; 0 = unchanged) and set the matte-painting sky's night (wumrt.c). */
-int post_light_look(float *sun, float *amb);
-float post_sky_night(const float *col, float night);
 
 /* rt_core.c: the main view's traced mask this frame (eye distance in .y), its size and the
    size of the view it was traced for; 0 if there is none. */

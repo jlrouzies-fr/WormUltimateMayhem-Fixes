@@ -139,7 +139,6 @@ void post_settings_begin(void)
     S.auto_exposure = 0.0f; S.auto_key = 0.35f; S.grade_auto = 0; S.hold = 0; S.dark_lift = 0.0f; S.dark_below = 0.03f;
     S.timer = 0;
     gr_on = 0; gr_speed = 0.04f; gr_loaded = 0;     /* grade.c: wumrt_grades.ini is read again too */
-    lk_on = 0;                                      /* grade.c: level_looks (round 15) */
 }
 
 int post_setting(const char *name, float v)
@@ -174,7 +173,6 @@ int post_setting(const char *name, float v)
     else if (!strcmp(name, "post_timer")) S.timer = v != 0;
     else if (!strcmp(name, "grade_levels")) gr_on = v != 0;                    /* grade.c */
     else if (!strcmp(name, "grade_speed")) gr_speed = v > 0 && v <= 1 ? v : 1;  /* grade.c */
-    else if (!strcmp(name, "level_looks")) lk_on = v >= 2 ? 2 : v > 0 ? 1 : 0;  /* grade.c: wumrt_levels.ini (2: its 2.keys too) */
     else return 0;
     return 1;
 }
@@ -624,7 +622,6 @@ static void run_post(void)
             float dim = l < 0.2f ? 1.0f : l > 0.4f ? 0.0f : (0.4f - l) / 0.2f;
             float bl = blue <= 0 ? 0.0f : blue > 0.1f ? 1.0f : blue / 0.1f;
             F.night = dim > bl ? dim : bl;
-            F.night = grade_light(col, F.night);   /* grade.c level_looks: the preset's own night (overcast is a day) */
             memcpy(F.light_col, col, sizeof col); F.light_known = 1;
         } else F.night = 0;
     }
