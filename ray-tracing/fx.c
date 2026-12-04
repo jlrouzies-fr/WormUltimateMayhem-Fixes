@@ -56,8 +56,6 @@ static struct {
     float strength, flash, decay, flicker, alpha, ember, ember_time;
     float test, test_height;            /* a test light where the view's centre looks (power; 0 = none) */
     float knee;                         /* powers above this grow only logarithmically (0 = no knee) */
-    float punch, punch_time;            /* fx_punch: the blast flash, x the steady light (0 = off), fx_punch_time: its fade (s) */
-    float cap;                          /* fx_cap: soft per-pixel ceiling on the effect light (0 = none) */
 } S;
 
 /* Big explosions are drawn with sprites of 100+ units, so their summed power reaches 20000 while
@@ -76,7 +74,6 @@ static void defaults(void)
     S.ember = 0.15f; S.ember_time = 1.5f;
     S.test = 0; S.test_height = 30.0f;
     S.knee = 1000.0f;
-    S.punch = 0.0f; S.punch_time = 0.15f; S.cap = 0.0f;
 }
 
 void fx_setting(const char *name, float v)
@@ -98,9 +95,6 @@ void fx_setting(const char *name, float v)
     else if (!strcmp(name, "fx_test")) S.test = v;
     else if (!strcmp(name, "fx_test_height")) S.test_height = v;
     else if (!strcmp(name, "fx_knee")) S.knee = v;
-    else if (!strcmp(name, "fx_punch")) S.punch = v < 0 ? 0 : v;
-    else if (!strcmp(name, "fx_punch_time")) S.punch_time = v < 0.05f ? 0.05f : v > 2 ? 2 : v;
-    else if (!strcmp(name, "fx_cap")) S.cap = v < 0 ? 0 : v;
 }
 
 /* ---- texture colours: average of colour x alpha, and of alpha ----------------------- */
@@ -443,7 +437,6 @@ static void frame_end(void)
                     for (k = 0; k < 3; k++) test_pos[k] = rt_stats.cam_eye[k] + rt_stats.cam_fwd[k] * d;
                     test_pos[1] += S.test_height;
                     test_placed = 1;
-                    ntrk = 0;       /* a fresh light, like a new blast: not the fading one from the last test */
                     rt_log("fx: test light at %.1f %.1f %.1f (%.1f ahead), power %.1f", test_pos[0], test_pos[1], test_pos[2], d, S.test);
                 }
             }
@@ -595,20 +588,6 @@ static void frame_end(void)
                 static const float ember_rgb[3] = { 2.0f, 0.55f, 0.15f };      /* luminance 0.66 per unit */
                 float base = lum3(L->power), c = base > 0 ? knee(base) / base : 0, em = knee(L->ember);
                 for (k = 0; k < 3; k++) { g->pr[k] = L->pos[k]; g->col[k] = L->power[k] * c * inten[order[i]] + em * S.strength * ember_rgb[k] / 0.66f; }
-                /* fx_punch: the moment of a real blast (not crate halos or small fires: power from
-                   800 up) floods its surroundings with a short warm flash: fx_punch times its steady
-                   light (2.5 = 2.5x) on top of fx_flash, fading over fx_punch_time (0.15 s); warm
-                   orange-yellow. Run 19 (5x, 0.25 s, white) burnt a hut wall to flat white on Grave
-                   Danger: fx_cap (wumrt_fx.comp) limits what one surface point gets. */
-                if (S.punch > 0 && L->age < S.punch_time * 6.0f) {
-                    static const float flash_rgb[3] = { 1.0f, 0.7f, 0.38f };      /* luminance ~0.74 */
-                    float pw = (L->peak - 800.0f) / 1200.0f, pk;
-                    if (pw > 1) pw = 1;
-                    if (pw > 0) {
-                        pk = S.punch * pw * (float)exp(-L->age / S.punch_time) * knee(L->peak) * S.strength / 0.74f;
-                        for (k = 0; k < 3; k++) g->col[k] += pk * flash_rgb[k];
-                    }
-                }
             }
             g->pr[3] = L->radius > 0.5f ? L->radius * 0.6f : 0.3f;
             if (g->pr[3] > 30.0f) g->pr[3] = 30.0f;     /* a big cluster is several fireballs, not one huge ball */
@@ -836,7 +815,7 @@ void fx_trace(const struct fx_view *v)
     G.Uniform3f(X.c_base, v->base[0], v->base[1], v->base[2]);
     G.Uniform3f(X.c_dx, v->dx[0], v->dx[1], v->dx[2]);
     G.Uniform3f(X.c_dy, v->dy[0], v->dy[1], v->dy[2]);
-    G.Uniform4f(X.c_fx, (float)n_glights, (float)n_gshadow, 1.0f, S.cap);
+    G.Uniform4f(X.c_fx, (float)n_glights, (float)n_gshadow, 1.0f, 0.0f);
     G.Uniform4f(X.c_reset, slot_reset[0], slot_reset[1], slot_reset[2], slot_reset[3]);
     G.Uniform4f(X.c_hist, 0.3f, hist ? 1.0f : 0.0f, 0.0f, 0.0f);
     G.UniformMatrix4fv(X.c_prev_vp, 1, GL_FALSE, v->prev_vp);
