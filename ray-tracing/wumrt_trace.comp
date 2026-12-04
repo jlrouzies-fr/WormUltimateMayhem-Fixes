@@ -586,8 +586,8 @@ void main()
         m.c = vec4(vec3(0.75, 1.0, 0.25) * (2.5 * uLife3.w), 2.0);
         m.x = vec4(0.0, 1.0, 0.0, fade * pulse);
     } else {
-        vec3 tint = mix(vec3(0.45, 0.62, 0.16), vec3(0.85, 0.48, 0.12), step(0.55, r.z));   // green or autumn orange
-        vec3 light = uSunCol * (sunVis * 0.9) + vec3(0.25, 0.28, 0.32);                     // sun + a little sky
+        vec3 tint = mix(vec3(0.50, 0.68, 0.16), vec3(0.86, 0.72, 0.22), r.z);   // green-gold to gold (textures r15)
+        vec3 light = uSunCol * (sunVis * 0.85) + vec3(0.42, 0.45, 0.48);         // sun + sky: never a dark speck in shade
         m.c = vec4(tint * light, 3.0);
         // tumbling: a slow turn in the picture plane, and a flip about the leaf's long axis
         // (its width is |flip|, its sign says which face shows: the underside is paler)

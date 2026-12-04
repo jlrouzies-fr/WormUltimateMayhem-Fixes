@@ -98,15 +98,48 @@ uniform vec3 uDx;
 uniform vec3 uDy;
 uniform vec4 uScorch;   // count, -, -, time (s)
 
+// The surface point under a screen pixel. The mask can be much coarser than the screen (scale
+// 0.25 = one mask pixel per 4x4 screen pixels): taking the nearest mask pixel's distance puts all
+// 16 screen pixels at one distance, so the mark's soft edge and the ember dots came out in
+// 4-pixel stair-steps. Here the world points of the 4 nearest mask pixels (each on its own ray)
+// are blended bilinearly; where they do not lie on one surface (a silhouette, a step, sky) the
+// nearest mask pixel is used as before. Coplanar points blend to a point on the same plane.
+vec3 maskRay(vec2 uv) { return normalize(uBase + uv.x * uDx + uv.y * uDy); }
+bool surfacePoint(vec2 uv, out vec3 p)
+{
+    float dn = maskDist(uv);
+    if (isSky(dn)) return false;
+    p = uEye + maskRay(uv) * dn;
+    vec2 f = uv * uMask.xy - 0.5;
+    ivec2 i0 = ivec2(floor(f));
+    vec2 t = f - vec2(i0);
+    ivec2 hi = ivec2(uMask.xy) - 1;
+    vec3 q[4];
+    float lo = FAR, up = 0.0;
+    for (int k = 0; k < 4; k++) {
+        ivec2 m = clamp(i0 + ivec2(k & 1, k >> 1), ivec2(0), hi);
+        float d = texelFetch(uMaskTex, m, 0).y;
+        if (isSky(d)) return true;
+        lo = min(lo, d); up = max(up, d);
+        q[k] = uEye + maskRay((vec2(m) + 0.5) / uMask.xy) * d;
+    }
+    // one surface: the fourth point on the plane of the other three (within 15% of the spacing),
+    // and no tap far behind another (grazing ground changes distance fast but stays planar)
+    vec3 n = cross(q[1] - q[0], q[2] - q[0]);
+    float ln = length(n);
+    float size = max(length(q[1] - q[0]), length(q[2] - q[0]));
+    if (ln < 1e-6 || up > 1.6 * lo || abs(dot(q[3] - q[0], n)) / ln > 0.15 * size + 0.05) return true;
+    p = mix(mix(q[0], q[1], t.x), mix(q[2], q[3], t.x), t.y);
+    return true;
+}
+
 void main()
 {
     ivec2 px = ivec2(gl_GlobalInvocationID.xy);
     if (px.x >= int(uSize.x) || px.y >= int(uSize.y)) return;
     vec2 uv = (vec2(px) + 0.5) * uSize.zw;
-    float d = maskDist(uv);
-    if (isSky(d)) return;
-    vec3 dir = normalize(uBase + uv.x * uDx + uv.y * uDy);
-    vec3 p = uEye + dir * d;
+    vec3 p;
+    if (!surfacePoint(uv, p)) return;
     float dark = 0.0, glow = 0.0;
     vec3 em = vec3(0.0);
     int n = min(int(uScorch.x), 32);
@@ -115,7 +148,7 @@ void main()
         Scorch s = sc[i];
         vec3 q = p - s.p.xyz;
         float R = s.p.w;
-        if (dot(q.xz, q.xz) > R * R * 1.2 || q.y > R || -q.y > 2.7 * R) continue;
+        if (dot(q.xz, q.xz) > R * R * 1.2 || q.y > 1.7 * R || -q.y > 2.7 * R) continue;
         float ang = atan(q.z, q.x);
         float seed = s.a.y * 6.2831853;
         // a few big lobes (chunky), no fine wobble
@@ -124,8 +157,9 @@ void main()
         // and up to 1.2 R above or below it, so a centre placed at a worm's height still marks the ground
         float r = length(q.xz) / (R * lobes);
         // projected DOWN: a blast's light sits in its fireball, often well above the ground, so
-        // the mark reaches surfaces up to 2.6 R below its centre but only 0.9 R above it
-        float vert = q.y >= 0.0 ? 1.0 - smoothstep(0.5, 0.9, q.y / R) : 1.0 - smoothstep(2.0, 2.6, -q.y / R);
+        // the mark reaches surfaces up to 2.6 R below its centre; and up to 1.6 R above it (textures
+        // r15: a blast against a wall marks the ledge over it - at 0.9 R the ledge got embers only)
+        float vert = q.y >= 0.0 ? 1.0 - smoothstep(1.0, 1.6, q.y / R) : 1.0 - smoothstep(2.0, 2.6, -q.y / R);
         // heat, not a hole: feathered from the middle all the way out (no edge), strongest in
         // the middle; fresh marks also glow faintly warm for their first seconds
         float f = 1.0 - smoothstep(0.15, 1.0, r);
@@ -149,12 +183,16 @@ void main()
     if (dark <= 0.002 && glow <= 0.002 && dot(em, em) <= 1e-6) return;
     vec4 src = imageLoad(uScene, px);
     vec3 c = toLinear(src.rgb);
-    // Heat, not soil: the surface keeps its own lighting (luminance) and is toasted towards a
-    // light golden brown that fades smoothly back into its own colour (grass -> straw-gold ->
-    // toasted), never darker than a mid brown and never black; a fresh mark glows warm briefly.
+    // Burnt, not soil (textures r15 v3; the straw-gold tint alone read as nothing): a soot-grey
+    // middle - the surface's colour taken out, about half as bright, a hint of warmth, never
+    // black - ringed by a scorched golden-brown edge that fades back into the surface's own colour;
+    // a fresh mark glows warm briefly.
     float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    float t = clamp(dark, 0.0, 1.0);
     vec3 toast = lum * vec3(1.35, 0.88, 0.48) * 0.8;
-    c = mix(c, toast, clamp(dark, 0.0, 1.0) * 0.85);
+    vec3 soot = lum * vec3(0.52, 0.48, 0.45);
+    c = mix(c, toast, smoothstep(0.0, 0.35, t) * 0.85);
+    c = mix(c, soot, smoothstep(0.3, 0.75, t));
     c += vec3(1.0, 0.42, 0.12) * (0.3 * glow);
     c += em;
     imageStore(uScene, px, vec4(toGamma(c), src.a));
@@ -294,7 +332,10 @@ void main()
     Mote m = motes[gl_WorkGroupID.x];
     int kind = int(m.c.w + 0.5);
     float night = imageLoad(uDay, ivec2(0)).x;
-    m.x.w *= kind == 2 ? night : 1.0 - night;          // motes and leaves by day, fireflies at night
+    // motes by day, fireflies at night; leaves whole by day and gone at night, never see-through
+    // (textures r15: at dusk they had turned into translucent smudges)
+    m.x.w *= kind == 2 ? night : kind == 3 ? 1.0 - smoothstep(0.45, 0.6, night) : 1.0 - night;
+    if (kind == 3) m.x.w = smoothstep(0.05, 0.35, m.x.w);
     if (kind == 0 || m.x.w <= 0.003) return;
     vec4 clip = uVP * vec4(m.p.xyz, 1.0);
     if (clip.w < 2.0) return;
@@ -303,7 +344,8 @@ void main()
     float alpha = m.x.w;
     if (rpx < 0.9) { alpha *= rpx / 0.9; rpx = 0.9; }       // far away: dimmer, not thinner than a pixel
     float ext = kind == 2 ? rpx * 3.5 : rpx;
-    float cap = kind == 1 ? max(uSize.y * 0.011, 1.5) : uProj.y;       // motes: small dots at any distance
+    float cap = kind == 1 ? max(uSize.y * 0.011, 1.5)                  // motes: small dots at any distance
+              : kind == 3 ? max(uSize.y * 0.03, 4.0) : uProj.y;         // leaves: a near one is a leaf, not a smudge
     if (ext > cap) { float f = cap / ext; ext = cap; rpx *= f; }       // too near: kept to the largest splat
     float dist = length(m.p.xyz - uEye);
     if (kind == 1) alpha *= smoothstep(40.0, 90.0, dist);              // and none right in front of the camera
@@ -343,6 +385,7 @@ void main()
                 if (a <= 0.0) continue;
                 vec3 lc = leafCol;
                 if (rpx * wid > 3.0 && abs(r.y) < 0.6 && abs(u) < 0.85) lc *= 0.72;
+                else if (r.y < 0.0) lc *= 0.78;                 // the shaded half of the fold
                 c = mix(c, lc, a);
             }
             imageStore(uScene, px, vec4(toGamma(c), src.a));
