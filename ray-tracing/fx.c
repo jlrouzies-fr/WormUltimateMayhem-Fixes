@@ -57,7 +57,7 @@ static struct {
     float test, test_height;            /* a test light where the view's centre looks (power; 0 = none) */
     float knee;                         /* powers above this grow only logarithmically (0 = no knee) */
     float punch, punch_time;            /* fx_punch: the blast flash, x the steady light (0 = off), fx_punch_time: its fade (s) */
-    float cap;                          /* fx_cap: soft per-pixel ceiling on the effect light (0 = none) */
+    float cap, cap_day;                 /* fx_cap: soft per-pixel ceiling on the effect light (0 = none); fx_cap_day: its share by day */
 } S;
 
 /* Big explosions are drawn with sprites of 100+ units, so their summed power reaches 20000 while
@@ -76,7 +76,7 @@ static void defaults(void)
     S.ember = 0.15f; S.ember_time = 1.5f;
     S.test = 0; S.test_height = 30.0f;
     S.knee = 1000.0f;
-    S.punch = 0.0f; S.punch_time = 0.15f; S.cap = 0.0f;
+    S.punch = 0.0f; S.punch_time = 0.15f; S.cap = 0.0f; S.cap_day = 0.35f;
 }
 
 void fx_setting(const char *name, float v)
@@ -101,6 +101,7 @@ void fx_setting(const char *name, float v)
     else if (!strcmp(name, "fx_punch")) S.punch = v < 0 ? 0 : v;
     else if (!strcmp(name, "fx_punch_time")) S.punch_time = v < 0.05f ? 0.05f : v > 2 ? 2 : v;
     else if (!strcmp(name, "fx_cap")) S.cap = v < 0 ? 0 : v;
+    else if (!strcmp(name, "fx_cap_day")) S.cap_day = v;
 }
 
 /* ---- texture colours: average of colour x alpha, and of alpha ----------------------- */
@@ -837,6 +838,7 @@ void fx_trace(const struct fx_view *v)
     G.Uniform3f(X.c_dx, v->dx[0], v->dx[1], v->dx[2]);
     G.Uniform3f(X.c_dy, v->dy[0], v->dy[1], v->dy[2]);
     G.Uniform4f(X.c_fx, (float)n_glights, (float)n_gshadow, 1.0f, S.cap);
+    { GLint lc = G.GetUniformLocation(X.cprog, "uCap2"); if (lc >= 0) G.Uniform4f(lc, S.cap_day, 0, 0, 0); }
     G.Uniform4f(X.c_reset, slot_reset[0], slot_reset[1], slot_reset[2], slot_reset[3]);
     G.Uniform4f(X.c_hist, 0.3f, hist ? 1.0f : 0.0f, 0.0f, 0.0f);
     G.UniformMatrix4fv(X.c_prev_vp, 1, GL_FALSE, v->prev_vp);

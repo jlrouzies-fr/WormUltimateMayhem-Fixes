@@ -1052,7 +1052,7 @@ when on, live) reads `wumrt_levels.ini` instead: a grade for every level (05-32)
   grade of their own on top of the level's. The grey-blue overcast preset (sun 0.50 0.61 0.76) is
   bluish enough that grade_auto took it for a night: moonlight tint, lower saturation, no
   brightening, and the level grade faded out, which is why overcast levels read grey and flat. Its
-  block says `night 0` and gives a slightly warmer, stronger sun and a little contrast.
+  block says `night 0` and gives a slightly warmer, stronger sun and a little contrast. **Do not reintroduce it:** grade_auto (post.c's level-mood block) still calls a sun a night when it is dim or when its blue exceeds its red by 0.1, and level_looks 0 still uses that guess; any grey-blue *day* preset needs a `[light]` block with `night 0` (the comment above `[light overcast]` in wumrt_levels.ini says why).
 - *keep_blue* (top of the file, 0..1): pixels whose blue is well above their red (the sea, a blue sky)
   keep their colour from before the level and light grades, so a warm level grade does not turn the
   light blue sea green. *keep_grey* does the same for near-neutral pixels that are not dark (overcast
@@ -1249,6 +1249,10 @@ Settings:
 fx = 1            # light from effects (0 = off, the default)
 fx_strength = 1   # brightness of the effects' light
 fx_knee = 1000    # powers above this grow only with the log (0 = no knee)
+fx_punch = 5      # the blast flash: a real blast's light x5 for an instant (0 = off)
+fx_punch_time = 0.15  # seconds the flash takes to fade
+fx_cap = 3        # soft ceiling on the effect light one surface point gets (0 = none)
+fx_cap_day = 0.35 # the ceiling's share where the indirect light is already daylight-bright
 fx_flash = 2      # extra brightness when a light appears (x3 at first), gone in ~0.1 s
 fx_decay = 0.35   # seconds a light takes to fade after its sprites are gone
 fx_ember = 0.15   # red glow an explosion leaves behind, share of its peak brightness
@@ -1276,6 +1280,21 @@ pauses the game at once (the explosion stays frozen while paused), points the fr
 the light from 180 units, and saves a screenshot and a draw capture. `fx_slot.sh NAME` runs a
 whole batch: start, wait for a blast, fx off / on / knee / strength shots, cost, stop.
 `fx_hd.sh NAME` does the same at 1920 x 1080 with `scale = 0.5`, then restores 480 x 270.
+
+**Blast flash** (`fx_punch`, track E, 2026-12-04). At the moment a real blast starts (a light of
+power 800 or more, so crate halos and small fires don't count), its light is raised to
+`fx_punch` times its steady value in a warm orange-yellow. It fades over `fx_punch_time` and
+casts the same traced shadows. `fx_cap` (in `wumrt_fx.comp`) is a soft ceiling on the effect
+light one surface point gets. It limits the luminance and scales the colour with it, so a wall
+next to a blast stays warm and textured instead of going white. Uncapped, 5x burnt a hut wall on
+Grave Danger to flat white. `fx_cap_day` exists because the same cap was still too high by day:
+5x with cap 3 turned sunlit grass a flat saturated yellow for about 3 frames on Apple Core.
+Where the pixel's indirect light is daylight-bright, the ceiling drops to `fx_cap_day` of
+`fx_cap`, and in dark scenes it stays full. Judged on aligned off/on bursts of a test flash
+(`out/r15/fx_shots.sh variants NAME`, `fx_pair_sheet.py`): Grave Danger at night +14 luminance
+at onset with texture kept; Apple Core sand by day +7.7, a touch yellower for about 2 frames,
+not flat. A real CPU blast was not caught in motion. Cost: 0.13-0.22 ms GPU per frame, only
+while a flash is alive.
 
 Cost (480x270, `fx_log = 1` logs it every 90 frames):
 

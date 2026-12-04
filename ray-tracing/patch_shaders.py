@@ -73,7 +73,10 @@ float RtLight( sampler2D rtMask, sampler2D rtBounce, sampler2D rtRefl, float4 rt
 		// textures (light_edge, rtParams2.x = 2): weigh each tap by how well it fits this surface's
 		// own plane at the tap's screen position, so light from the grass behind a leaf (or the
 		// leaf in front of the grass) does not bleed across the edge in blocks of mask pixels.
-		float edgeAware = rtParams2.x > 1.5f ? 1.0f : 0.0f;
+		// film-post (light_fallback = 1: rtParams2.x + 4): the nearest-depth fallback below only takes
+		// a mask pixel at this surface's own distance, not the ground behind a small prop
+		float tightFb = rtParams2.x > 3.5f ? 1.0f : 0.0f;
+		float edgeAware = rtParams2.x - 4.0f * tightFb > 1.5f ? 1.0f : 0.0f;
 		float slopeCap = 0.03f * eyeDist;
 		float2 slope = clamp( float2( ddx( eyeDist ), ddy( eyeDist ) ), -slopeCap, slopeCap );	// per screen pixel
 		for ( int j = 0; j < 2; j++ )
@@ -132,7 +135,7 @@ float RtLight( sampler2D rtMask, sampler2D rtBounce, sampler2D rtRefl, float4 rt
 					}
 				}
 			}
-			if ( bestD <= 0.15f * eyeDist + 1.5f )
+			if ( bestD <= ( tightFb > 0.5f ? tol : 0.15f * eyeDist + 1.5f ) )
 			{
 				r = bestM;
 				bounce = tex2D( rtBounce, bestTc ).xyz;
@@ -153,7 +156,7 @@ float RtLight( sampler2D rtMask, sampler2D rtBounce, sampler2D rtRefl, float4 rt
 	float skyFloor = frac( rtParams2.x ) * 10.0f;
 	if ( skyFloor > 0.001f && valid > 0.5f )
 		ambient = max( ambient, ambientCol * skyFloor );
-	if ( rtParams2.x > 2.5f )		// textures: light_edge = 2, debug colours
+	if ( rtParams2.x - ( rtParams2.x > 3.5f ? 4.0f : 0.0f ) > 2.5f )		// textures: light_edge = 2, debug colours
 	{
 		if ( valid < 0.5f )
 			ambient = float3( 4, 0, 4 );		// magenta: no mask pixel matched, the game's own light
