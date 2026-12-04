@@ -148,6 +148,11 @@ float RtLight( sampler2D rtMask, sampler2D rtBounce, sampler2D rtRefl, float4 rt
 	}
 	else
 		ambient = ambientCol * lerp( 1, r.z, rtParams2.w ) + diffuseCol * bounce * rtParams.w;
+	// textures (sky_floor = fraction of rtParams2.x x 10): never less than this share of the game's own
+	// ambient, so an enclosed spot the game lights (a cavity under a roof) cannot go black and speckled
+	float skyFloor = frac( rtParams2.x ) * 10.0f;
+	if ( skyFloor > 0.001f && valid > 0.5f )
+		ambient = max( ambient, ambientCol * skyFloor );
 	if ( rtParams2.x > 2.5f )		// textures: light_edge = 2, debug colours
 	{
 		if ( valid < 0.5f )

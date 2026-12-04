@@ -96,6 +96,7 @@ static void settings_poll(void);
 static u32 freecam_command(u32 mode);
 static u32 frame_cap;
 static u32 frame_gpu_us;       /* textures: frame_timer's last 60-frame mean, for the control block */
+static float sky_floor_on, ini_sky_floor;   /* textures: sky_floor (share of the game's ambient kept) */
 static int light_edge_on, ini_light_edge, ini_refl_linear, refl_smooth_on;   /* textures: light_edge (RtLight edge-aware coarse mask) */
 static u32 *frame_cap_kept;         /* the loader keeps it across core reloads */
 
@@ -1522,7 +1523,8 @@ static void before_draw(u32 kind, GLenum mode, u32 first, u32 count, GLenum ityp
             fp->p_rt_params, 1.0f, inv[0], inv[1], msize[3]);
         if (fp->p_rt_params2)
             real_cgGLSetParameter4f(
-                fp->p_rt_params2, msize[0] * inv[0] < 0.999f ? (light_edge_on >= 2 ? 3.0f : light_edge_on ? 2.0f : 1.0f) : 0.0f, msize[0], msize[1], msize[2]);
+                fp->p_rt_params2, (msize[0] * inv[0] < 0.999f ? (light_edge_on >= 2 ? 3.0f : light_edge_on ? 2.0f : 1.0f) : 0.0f) + sky_floor_on * 0.1f,
+                msize[0], msize[1], msize[2]);   /* textures: the fraction carries sky_floor / 10 */
         if (fp->p_rt_char) {
             /* rtChar = (what this draw is on the worms: 0 nothing, 1 skin, 2 skin holding the eyes,
                3 an eye; light wrap; rim light; light through thin parts), rtChar2 = (catchlight
@@ -2227,6 +2229,7 @@ static void read_settings(void)
         else if (!strcmp(name, "gi_rate")) gi_rate = (int)v;
         else if (!strcmp(name, "sun_probe_n")) ini_sun_probe_n = (int)v;
         else if (!strcmp(name, "light_edge")) ini_light_edge = (int)v;
+        else if (!strcmp(name, "sky_floor")) ini_sky_floor = v;
         else if (!strcmp(name, "refl_linear")) ini_refl_linear = (int)v;
         else if (!strcmp(name, "sun_probe_guard")) ini_sun_probe_guard = (int)v;
         else if (!strcmp(name, "gi_reach")) ini_gi_reach = v;
@@ -2321,6 +2324,7 @@ static void read_settings(void)
     rt_set_gi_rate(gi_rate, gi_far);
     rt_set_sun_probe_n(ini_sun_probe_n);
     light_edge_on = ini_light_edge; ini_light_edge = 0;
+    sky_floor_on = ini_sky_floor < 0 ? 0 : ini_sky_floor > 0.9f ? 0.9f : ini_sky_floor; ini_sky_floor = 0;
     refl_smooth_on = ini_refl_linear == 1;
     rt_set_refl_linear(ini_refl_linear); ini_refl_linear = 0;
     rt_set_sun_probe_guard(ini_sun_probe_guard); ini_sun_probe_guard = 0;
