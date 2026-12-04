@@ -47,6 +47,7 @@ u32.GetWindow.restype = wt.HWND
 u32.MonitorFromRect.restype = wt.HANDLE
 u32.MonitorFromRect.argtypes = [ctypes.POINTER(wt.RECT), wt.DWORD]
 u32.GetWindowRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
+u32.GetClientRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
 u32.GetWindow.argtypes = [wt.HWND, ctypes.c_uint]
 u32.GetParent.restype = wt.HWND
 u32.GetParent.argtypes = [wt.HWND]
@@ -378,7 +379,7 @@ def launch(extra):
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)   # never holds the caller's pipes
     watch.pid = p.pid
     release_start_lock()            # the new process is now counted by any other start
-    print(f"started pid {p.pid}", flush=True)
+    print(f"launched pid {p.pid} (not 'started' until the 30 fps cap and 480x270 are checked)", flush=True)
     hwnd = None
     t0 = time.time()
     while time.time() - t0 < 60 and p.poll() is None:
@@ -406,6 +407,71 @@ def launch(extra):
     watch.stop()
     watch.report()
     print("foreground unchanged:", u32.GetForegroundWindow() == fg)
+    enforce_cap_and_size(p, hwnd)
+
+
+FPS_CAP = 30          # parent rule 2026-12-04 20:3x: every sandbox start is capped, checked before "started"
+FPS_MAX_SEEN = 31.0   # what the measured rate may read with the cap on
+
+
+def client_size(hwnd):
+    r = wt.RECT()
+    u32.GetClientRect(hwnd, ctypes.byref(r))
+    return r.right - r.left, r.bottom - r.top
+
+
+def kill_and_confirm(p, why):
+    """Close the game this start launched, confirm the process is gone, then fail the start."""
+    print(f"FAILED: {why}; closing the game (pid {p.pid})", flush=True)
+    try:
+        for h in windows_of(p.pid):
+            u32.PostMessageW(h, 0x0010, 0, 0)       # WM_CLOSE
+        p.wait(timeout=5)
+    except Exception:
+        pass
+    if p.poll() is None:
+        h = k32.OpenProcess(1, False, p.pid)       # PROCESS_TERMINATE
+        k32.TerminateProcess(h, 0)
+        k32.CloseHandle(h)
+        try:
+            p.wait(timeout=10)
+        except Exception:
+            pass
+    gone = p.poll() is not None and p.pid not in sandbox_pids()
+    print(f"game process {p.pid} gone: {gone}", flush=True)
+    sys.exit(f"start failed: {why} (game {'closed' if gone else 'STILL RUNNING - close it by hand'})")
+
+
+def enforce_cap_and_size(p, hwnd):
+    """Parent rule (2026-12-04): a sandbox is only 'started' at 480x270 with the 30 fps cap on and
+    measured. Applies `rt.py pacing 1 30` itself (as go.sh did), retrying while the harness comes
+    up, and reads the rate the game then draws; anything else closes the game and fails the start."""
+    import re
+    w, h = client_size(hwnd)
+    if (w, h) != (480, 270) and os.environ.get("WUMRT_ALLOW_SIZE") != "1":
+        kill_and_confirm(p, f"window is {w}x{h}, not 480x270")
+    rt = [sys.executable, str(HERE / "rt.py"), "pacing", "1", str(FPS_CAP)]
+    t0, fps, last = time.time(), None, ""
+    while time.time() - t0 < 60 and p.poll() is None:
+        try:
+            r = subprocess.run(rt, cwd=str(HERE), capture_output=True, text=True, timeout=30)
+            last = (r.stdout + r.stderr).strip().splitlines()[-1:] or [""]
+            last = last[0]
+            m = re.search(r"([\d.]+) fps", r.stdout)
+            if r.returncode == 0 and m:
+                fps = float(m.group(1))
+                if fps <= FPS_MAX_SEEN:
+                    break
+        except subprocess.TimeoutExpired:
+            last = "rt.py pacing timed out"
+        time.sleep(2)
+    if p.poll() is not None:
+        sys.exit(f"game exited during the cap check (code {p.returncode})")
+    if fps is None:
+        kill_and_confirm(p, f"could not set the {FPS_CAP} fps cap within 60 s ({last})")
+    if fps > FPS_MAX_SEEN:
+        kill_and_confirm(p, f"measured {fps:.1f} fps with the cap set (more than {FPS_MAX_SEEN:.0f})")
+    print(f"started pid {p.pid}: {w}x{h}, cap {FPS_CAP} fps, measured {fps:.1f} fps", flush=True)
 
 
 def stop():

@@ -34,6 +34,7 @@ u32 rt_terrain_hash(u32 tex);   /* rt_core.c: a terrain texture's hash, 0 if unk
    tracer gets (rt_core.c; 0 = unchanged) and set the matte-painting sky's night (wumrt.c). */
 int post_light_look(float *sun, float *amb);
 float post_sky_night(const float *col, float night);
+float post_sky_floor(const float *col, float global);   /* grade.c: the preset's sky_floor (level_looks) */
 
 /* rt_core.c: the main view's traced mask this frame (eye distance in .y), its size and the
    size of the view it was traced for; 0 if there is none. */

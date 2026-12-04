@@ -40,6 +40,7 @@ static struct {                     /* level_looks: a lighting preset of the gam
     int m2;
     float v1[15], gain1[6];         /* without the 2.keys */
     int fgreen;
+    float skyf;                     /* "sky_floor F": its shade never below F x the game's ambient (-1: unset) */
 } LK[LK_MAX];
 static u32 n_lk;
 static int lk_on, lk_mode = -1, lk_light = -1;  /* level_looks; the mode of the file loaded; the preset matched */
@@ -91,7 +92,7 @@ static void grade_load(void)
                 if (n_lk >= LK_MAX) continue;
                 memset(&LK[n_lk], 0, sizeof LK[0]);
                 strncpy(LK[n_lk].name, s + 7, sizeof LK[0].name - 1);
-                LK[n_lk].night = -1;
+                LK[n_lk].night = -1; LK[n_lk].skyf = -1;
                 for (i = 3; i < 15; i++) LK[n_lk].v[i] = LK[n_lk].v1[i] = 1;
                 for (i = 0; i < 6; i++) LK[n_lk].gain[i] = LK[n_lk].gain1[i] = 1;
                 bv1 = LK[n_lk].v1; bg = LK[n_lk].gain; bg1 = LK[n_lk].gain1;
@@ -139,6 +140,7 @@ static void grade_load(void)
         if (in_light) {
             if (!strcmp(key, "sun")) { sscanf(s, " %f %f %f", &LK[n_lk - 1].sun[0], &LK[n_lk - 1].sun[1], &LK[n_lk - 1].sun[2]); continue; }
             if (!strcmp(key, "night")) { LK[n_lk - 1].night = (float)atof(s); continue; }
+            if (!strcmp(key, "sky_floor")) { LK[n_lk - 1].skyf = (float)atof(s); continue; }
         } else {
             if (!strcmp(key, "night")) { GR[n_gr - 1].night = atoi(s) != 0; continue; }
             if (!strcmp(key, "sun")) {      /* only as 2.sun: the level's 2.look only under that sun */
@@ -247,6 +249,20 @@ float post_sky_night(const float *col, float night)
     if (!S.on || !lk_on || !gr_loaded || lk_mode != lk_on) return night;
     m = looks_match(col);
     return m >= 0 && LK[m].night >= 0 ? LK[m].night : night;
+}
+
+/* wumrt.c, per lit draw: the sky floor (share of the game's ambient a shaded spot keeps, 0..0.9) -
+   the wumrt.ini setting, or the matching preset's own "sky_floor" when that is higher (overcast:
+   the sky is the only light there, and occluded spots went near black). Off at level_looks 0. */
+float post_sky_floor(const float *col, float global)
+{
+    int m;
+    float f;
+    if (!S.on || !lk_on || !gr_loaded || lk_mode != lk_on) return global;
+    m = looks_match(col);
+    if (m < 0 || LK[m].skyf <= global) return global;
+    f = LK[m].skyf;
+    return f > 0.9f ? 0.9f : f;
 }
 
 /* Which level: the listed one that overlaps the terrain textures in view most (Dice), kept unless

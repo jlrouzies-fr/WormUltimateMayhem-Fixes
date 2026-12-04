@@ -1082,6 +1082,16 @@ and `3.foliage_green 1`, the foliage boost on green hues only (hue 68-185 degree
 leaves at 99-150; run 20's beige rock, sand and wood at 10-66 turned olive under 2's boost). It acts exactly
 where 2 does.
 
+**`sky_floor F` in a `[light]` block** (level_looks >= 1; that preset only; shipped `sky_floor 0` = off in
+`[light overcast]`): shaded spots keep at least F times the game's own ambient, as the global `sky_floor` setting
+(wumrt.ini) does everywhere. Under the overcast preset the sky is nearly the only light, so where the tracer finds
+the sky occluded (under Crate Britain's cart, the cavity under Plaice Holder's roof) the ambient went near black,
+while the stock game shows the wood grain there. The global setting was parked because 0.65 also lifted Costa Del
+Danger and Apple Core (hazy day); the preset key acts only while the game's sun matches the preset (grade.c
+`post_sky_floor`, called per lit draw from wumrt.c with the terrain's sun colour). The global value wins where it
+is higher. Sweep: `sh out/r15/floor_shots.sh` (frozen stock | 1 | 1 + floor 0.35 / 0.5 / 0.65, 3x crops, and
+non-overcast controls that must not change).
+
 ## Rounded shapes
 
 `round.c` replaces every sun-lit mesh draw that is not terrain, not alpha-tested and not
