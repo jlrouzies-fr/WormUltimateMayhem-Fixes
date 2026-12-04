@@ -79,6 +79,12 @@ static void defaults(void)
     S.punch = 0.0f; S.punch_time = 0.15f; S.cap = 0.0f; S.cap_day = 0.35f;
 }
 
+/* fx_replay: changing its value restarts every tracked light as if its blast had just begun
+   (age 0: fx_flash and fx_punch fire again) - for an exact off/on pair on a REAL blast frozen by
+   the pause menu (same place, power, sprites). Kept outside S: a settings reload must not fire it. */
+static float replay_last = -12345.0f;
+static int replay_pending;
+
 void fx_setting(const char *name, float v)
 {
     static int started;
@@ -102,6 +108,10 @@ void fx_setting(const char *name, float v)
     else if (!strcmp(name, "fx_punch_time")) S.punch_time = v < 0.05f ? 0.05f : v > 2 ? 2 : v;
     else if (!strcmp(name, "fx_cap")) S.cap = v < 0 ? 0 : v;
     else if (!strcmp(name, "fx_cap_day")) S.cap_day = v;
+    else if (!strcmp(name, "fx_replay")) {
+        if (replay_last != -12345.0f && v != replay_last) replay_pending = 1;
+        replay_last = v;
+    }
 }
 
 /* ---- texture colours: average of colour x alpha, and of alpha ----------------------- */
@@ -386,9 +396,19 @@ struct trk {
     float peak, ember;                  /* brightest it got; the glow left behind after its sprites have gone */
     int boomed;
     int slot;                           /* shadowed slot 0..3, or -1 */
+    float seen;                         /* luminance of its sources when last seen */
 };
 static struct trk trk[MAX_TRK];
 static u32 ntrk, next_id = 1;
+
+/* Lights dropped lately. When a blast's sprites vanish for a while (a pause with hide_hud, a cut
+   to another view...) its track is dropped; when they come back, the same blast must not count
+   as a new one (a second flash and fx_punch while it is already fading, a second scorch mark).
+   A NEW blast starts dim and grows over ~0.5 s (723 -> 2671 -> 5343 in run 20:16), while a blast
+   seen again comes back at once at the strength it had: that tells them apart. */
+#define MAX_GONE 16
+static struct { float pos[3], radius, seen, age, peak; double when; int used; } gone[MAX_GONE];
+static u32 gone_next;
 
 struct gpu_light { float pr[4], col[4]; };
 static struct gpu_light glights[MAX_GPU];
@@ -430,6 +450,12 @@ static void frame_end(void)
     if (S.log && (++frames_dbg % 150) == 0) { rt_log("fx: draws seen %u, not glowing %u (last blend %#x), not plain memory %u, other camera %u, other mode %u", rej[0], rej[1], last_blend, rej[2], rej[3], rej[4]); memset(rej, 0, sizeof rej); }
 
     if (!S.on) { nsrc = 0; ntrk = 0; n_glights = 0; return; }
+    if (replay_pending) {
+        u32 r;
+        replay_pending = 0;
+        for (r = 0; r < ntrk; r++) { trk[r].age = 0; trk[r].ember = 0; }
+        rt_log("fx: replay: %u lights restart as new blasts", ntrk);
+    }
 
     /* A test light (fx_test): placed once where the centre of the view looks, raised a little,
        then kept there as a steady orange source, to try the lighting without an explosion. */
@@ -504,6 +530,25 @@ static void frame_end(void)
             trk[best].phase[1] = rnd(&seed) * 6.2831853f;
             memcpy(trk[best].pos, cl[j].pos, 12);
             trk[best].radius = cl[j].radius;
+            {
+                /* the same blast seen again? (see gone[]) - then not a new one: its age goes on */
+                u32 g;
+                float lp = lum3(cl[j].power);
+                for (g = 0; g < MAX_GONE; g++) {
+                    float d2 = 0, reach = gone[g].radius + cl[j].radius + 25.0f;
+                    if (!gone[g].used || t - gone[g].when > 12.0 || lp < 0.6f * gone[g].seen) continue;
+                    for (k = 0; k < 3; k++) d2 += (gone[g].pos[k] - cl[j].pos[k]) * (gone[g].pos[k] - cl[j].pos[k]);
+                    if (d2 >= reach * reach) continue;
+                    trk[best].age = gone[g].age + (float)(t - gone[g].when);
+                    if (trk[best].age < 1.0f) trk[best].age = 1.0f;     /* past the flash and the punch */
+                    trk[best].peak = gone[g].peak;
+                    trk[best].boomed = 3;                               /* no new BOOM, no second scorch mark */
+                    gone[g].used = 0;
+                    rt_log("fx: light %u re-found (the light dropped %.1f s ago at %.1f %.1f %.1f, power %.0f): no new flash",
+                           trk[best].id, (float)(t - gone[g].when), cl[j].pos[0], cl[j].pos[1], cl[j].pos[2], lp);
+                    break;
+                }
+            }
         }
         {
             struct trk *L = &trk[best];
@@ -514,12 +559,13 @@ static void frame_end(void)
             }
             L->radius += (cl[j].radius - L->radius) * 0.5f;
             L->lost = 0;
+            L->seen = lum3(cl[j].power);
             if (lum3(L->power) > L->peak) L->peak = lum3(L->power);
             if (!(L->boomed & 2) && L->age < 1.0f && L->peak > 1000.0f) {
                 L->boomed |= 2;     /* a real blast: crate halo rings sum to ~500 and must leave no mark */
                 life_note_explosion(L->pos, L->radius, L->peak);    /* life.c: scorch mark + embers */
             }
-            if (!(L->boomed & 1) && L->age < 1.0f && L->peak > 400.0f) {
+            if (!(L->boomed & 1) && L->age < 1.0f && L->peak > 1000.0f) {     /* crate halo rings (~450-570) are no blast */
                 L->boomed |= 1;
                 if (S.log) rt_log("fx: BOOM new bright light %u at %.1f %.1f %.1f r %.1f power %.0f", L->id, L->pos[0], L->pos[1], L->pos[2], L->radius, L->peak);
             }
@@ -536,7 +582,16 @@ static void frame_end(void)
             if (L->lost <= dt + 1e-4f && L->age < 4.0f) L->ember = L->peak * S.ember;
             L->ember *= S.ember_time > 0.01f ? (float)exp(-dt / S.ember_time) : 0.0f;
         }
-        if ((lum3(L->power) < 0.02f && L->ember < 0.02f) || L->lost > 3.0f + S.ember_time * 2) { trk[i--] = trk[--ntrk]; }
+        if ((lum3(L->power) < 0.02f && L->ember < 0.02f) || L->lost > 3.0f + S.ember_time * 2) {
+            if (L->peak > 400.0f) {         /* blasts (crate halos too, harmlessly): remember them a while */
+                u32 g = gone_next++ % MAX_GONE;
+                memcpy(gone[g].pos, L->pos, 12);
+                gone[g].radius = L->radius; gone[g].seen = L->seen; gone[g].age = L->age; gone[g].peak = L->peak;
+                gone[g].when = t; gone[g].used = 1;
+                if (S.log) rt_log("fx: light %u dropped (sprites not seen for %.1f s, age %.1f)", L->id, L->lost, L->age);
+            }
+            trk[i--] = trk[--ntrk];
+        }
     }
 
     /* 3. This frame's light list: intensity with the flash and the flicker, shadowed slots kept stable. */
