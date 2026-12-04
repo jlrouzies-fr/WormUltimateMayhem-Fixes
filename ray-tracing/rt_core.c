@@ -304,6 +304,8 @@ static struct {
     int denoise;                                    /* filter passes for the indirect light */
     u32 last_cam, last_cam_frame;                   /* the scene camera whose draws are going on */
     int filter_radius;
+    int refl_hi; GLint u_refl_hi, u_refl_lo;                    /* film-post: refl_hi, the sea's reflection at 2x the mask size */
+    int speck_soft;                                 /* film-post: soften isolated dark sun texels of a coarse mask */
     int filter_lowres1;                             /* film-post: 1 + sun blur radius of settled pixels with a coarse mask (0 = off) */
     int sky_rays; float sky_dist, sky_strength;     /* sky visibility (ambient occlusion) */
     float bounce;                                   /* strength of bounced sunlight, 0 = off */
@@ -340,6 +342,7 @@ static struct {
         GLuint raw, sky, mask[2], bounce[2], out, out_bounce;   /* mask/bounce: this frame's and last frame's */
         GLuint acc[2], mom[2];      /* accumulated over time, unfiltered: sky/indirect light; its moments, sun, frame count */
         int refl_lin;               /* textures: filter currently set on refl (1 = linear) */
+        GLuint refl_hi; int rhw, rhh; u32 rh_frame;   /* film-post refl_hi: 2x the mask size, its size, frame written */
         GLuint tmp[2], refl;        /* filter passes' scratch; what the sea mirrors */
         int has_refl, tex_bound;
         u32 w, h, vw, vh;
@@ -2542,6 +2545,8 @@ static int load_program(void)
     R.a_dy = gl.GetUniformLocation(aprog, "uDy");
     R.a_step = gl.GetUniformLocation(aprog, "uStep");
     R.u_reflect = gl.GetUniformLocation(prog, "uReflect");
+    R.u_refl_hi = gl.GetUniformLocation(prog, "uReflHi");   /* film-post refl_hi */
+    R.u_refl_lo = gl.GetUniformLocation(prog, "uReflLo");
     R.u_char = gl.GetUniformLocation(prog, "uChar");
     R.u_caps = gl.GetUniformLocation(prog, "uCaps");
     R.u_leaf = gl.GetUniformLocation(prog, "uLeaf");
@@ -3033,6 +3038,7 @@ static int ensure_mask(struct cam *c, u32 w, u32 h)
         glDeleteTextures(2, c->mask); glDeleteTextures(2, c->bounce);
         glDeleteTextures(2, c->acc); glDeleteTextures(2, c->mom); glDeleteTextures(2, c->tmp);
         glDeleteTextures(1, &c->refl);
+        if (c->refl_hi) { glDeleteTextures(1, &c->refl_hi); c->refl_hi = 0; c->rhw = c->rhh = 0; }
         if (c->cs) { glDeleteTextures(1, &c->cs); c->cs = 0; }
     }
     c->raw = make_texture(GL_RGBA16F, w, h);
@@ -3634,10 +3640,41 @@ static int trace(struct cam *c)
         glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev);
         if (vis) glBindTexture(GL_TEXTURE_2D, c->vis_tex);
         gl.ActiveTexture((GLenum)act);
+        if (R.u_refl_hi >= 0) gl.Uniform4f(R.u_refl_hi, 0.0f, 0.0f, 0.0f, 0.0f);
         if (c->gires) {         /* each of the four grids gets whole workgroups (see uGiRes in the shader) */
             u32 hw = (((w + 1) / 2) + 7) & ~7u, hh = (((h + 1) / 2) + 7) & ~7u;
             gl.DispatchCompute(2 * hw / 8, 2 * hh / 8, 1);
         } else gl.DispatchCompute((w + 7) / 8, (h + 7) / 8, 1);
+        /* film-post refl_hi: the sea's reflection again at 2x the mask size, sea pixels only (same
+           program and bindings; the hi texture takes image unit 6, which the pass above wrote) */
+        if (R.refl_hi && R.u_refl_hi >= 0 && R.u_refl_lo >= 0 && c->has_refl && R.refl_linear != 2 && c->vw > w + w / 4) {
+            GLint act15 = 0, prev15 = 0;
+            if (!c->refl_hi || c->rhw != 2 * (int)w || c->rhh != 2 * (int)h) {
+                GLint pt = 0;
+                glGetIntegerv(GL_TEXTURE_BINDING_2D, &pt);
+                if (c->refl_hi) glDeleteTextures(1, &c->refl_hi);
+                c->refl_hi = make_texture(GL_RGBA16F, 2 * w, 2 * h);
+                c->rhw = 2 * (int)w; c->rhh = 2 * (int)h;
+                glBindTexture(GL_TEXTURE_2D, (GLuint)pt);
+                rt_log("rt: refl_hi texture %dx%d", c->rhw, c->rhh);
+            }
+            gl.MemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);  /* the 0.25 reflection, read below */
+            glGetIntegerv(GL_ACTIVE_TEXTURE, &act15);
+            gl.ActiveTexture(GL_TEXTURE0 + 15);
+            glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev15);
+            glBindTexture(GL_TEXTURE_2D, c->refl);
+            gl.ActiveTexture((GLenum)act15);
+            gl.Uniform1i(R.u_refl_lo, 15);
+            gl.Uniform4f(R.u_refl_hi, 1.0f, 0.0f, 0.0f, 0.0f);
+            gl.BindImageTexture(6, c->refl_hi, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
+            gl.DispatchCompute((2 * w + 7) / 8, (2 * h + 7) / 8, 1);
+            gl.ActiveTexture(GL_TEXTURE0 + 15);
+            glBindTexture(GL_TEXTURE_2D, (GLuint)prev15);
+            gl.ActiveTexture((GLenum)act15);
+            gl.Uniform4f(R.u_refl_hi, 0.0f, 0.0f, 0.0f, 0.0f);
+            gl.BindImageTexture(6, c->refl, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
+            c->rh_frame = R.frame;
+        }
         if (vis) {
             gl.ActiveTexture(GL_TEXTURE0 + 12);
             glBindTexture(GL_TEXTURE_2D, (GLuint)prev);
@@ -3698,7 +3735,8 @@ static int trace(struct cam *c)
         gl.UseProgram(R.fprog);
         RAYS(R.f_eye, R.f_base, R.f_dx, R.f_dy);
         gl.Uniform4f(R.f_params, R.samples > 1 ? (float)R.filter_radius : 0.0f, R.sky_rays > 0 ? 2.0f : 0.0f,
-                     R.filter_lowres1 > 0 && c->vw > w + w / 4 ? (float)(R.filter_lowres1 - 1) : -1.0f, 0.0f);
+                     R.filter_lowres1 > 0 && c->vw > w + w / 4 ? (float)(R.filter_lowres1 - 1) : -1.0f,
+                     R.speck_soft && c->vw > w + w / 4 ? 1.0f : 0.0f);    /* film-post speck_soft */
         gl.BindImageTexture(2, c->acc[nxt], 0, GL_FALSE, 0, GL_READ_ONLY, GL_RGBA16F);
         gl.BindImageTexture(4, c->mom[nxt], 0, GL_FALSE, 0, GL_READ_ONLY, GL_RGBA16F);
         gl.BindImageTexture(0, c->mask[nxt], 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
@@ -3951,6 +3989,10 @@ GLuint rt_water_reflection(float *info)
     struct cam *c = &R.cams[R.last_cam < MAX_CAMS ? R.last_cam : 0];
     if (!R.enabled || !R.reflect || R.last_cam_frame != R.frame || !c->ok || !c->has_refl || !c->refl) return 0;
     info[0] = 1.0f / (float)c->vw; info[1] = 1.0f / (float)c->vh; info[2] = R.reflect_strength;
+    if (R.refl_hi && c->refl_hi && c->rh_frame == R.frame && R.refl_linear != 2) {   /* film-post refl_hi */
+        info[3] = c->vw ? (float)c->rhw / (float)c->vw : 1.0f;
+        return c->refl_hi;
+    }
     info[3] = c->vw ? (float)c->w / (float)c->vw : 1.0f;     /* reflection size / view size */
     if (c->refl_lin != (R.refl_linear == 2)) {   /* textures: refl_linear = 2: hardware bilinear (run 9) */
         GLint prev = 0;
@@ -4142,6 +4184,20 @@ void rt_set_upsample_post(int on)
 int rt_upsample_on(void)
 {
     return R.upsample;
+}
+
+void rt_set_refl_hi(int on)     /* film-post: the sea's reflection at 2x the mask size, sea pixels only */
+{
+    on = on > 0;
+    if (on != R.refl_hi) rt_log("rt: refl_hi = %d", on);
+    R.refl_hi = on;
+}
+
+void rt_set_speck_soft(int on)  /* film-post: soften isolated dark sun texels when the mask is coarse */
+{
+    on = on > 0;
+    if (on != R.speck_soft) rt_log("rt: speck_soft = %d", on);
+    R.speck_soft = on;
 }
 
 void rt_set_refl_linear(int on)
