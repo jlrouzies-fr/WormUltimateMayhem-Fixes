@@ -1052,7 +1052,7 @@ when on, live) reads `wumrt_levels.ini` instead: a grade for every level (05-32)
   grade of their own on top of the level's. The grey-blue overcast preset (sun 0.50 0.61 0.76) is
   bluish enough that grade_auto took it for a night: moonlight tint, lower saturation, no
   brightening, and the level grade faded out, which is why overcast levels read grey and flat. Its
-  block says `night 0` and gives a slightly warmer, stronger sun and a little contrast.
+  block says `night 0` and gives a slightly warmer, stronger sun and a little contrast. **Do not reintroduce it:** grade_auto (post.c's level-mood block) still calls a sun a night when it is dim or when its blue exceeds its red by 0.1, and level_looks 0 still uses that guess; any grey-blue *day* preset needs a `[light]` block with `night 0` (the comment above `[light overcast]` in wumrt_levels.ini says why).
 - *keep_blue* (top of the file, 0..1): pixels whose blue is well above their red (the sea, a blue sky)
   keep their colour from before the level and light grades, so a warm level grade does not turn the
   light blue sea green. *keep_grey* does the same for near-neutral pixels that are not dark (overcast
@@ -1075,6 +1075,12 @@ tint; foliage stays out of bright pixels; contrast pivots on the frame's own mea
 keep_blue keeps the sea's hue and saturation but takes the grade's brightness, so bluish rock (Plaice
 Holder) still gets contrast. An offline preview of the shader's part on run 18's frames (not the
 tracer's warmer key) is out/r15/grade_m2_preview.png (left 1, right 2).
+
+**`level_looks = 3`** ("2b", trial after run 20: 2 is better than today but only a modest step over 1) is 2 plus
+the blocks' `3.KEY`s: a lower, cooler fill (`3.ambient_gain 0.7 0.72 0.8`) under a slightly stronger key,
+and `3.foliage_green 1`, the foliage boost on green hues only (hue 68-185 degrees on sqrt(colour): grass and
+leaves at 99-150; run 20's beige rock, sand and wood at 10-66 turned olive under 2's boost). It acts exactly
+where 2 does.
 
 ## Rounded shapes
 

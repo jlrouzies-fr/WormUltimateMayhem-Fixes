@@ -174,7 +174,7 @@ int post_setting(const char *name, float v)
     else if (!strcmp(name, "post_timer")) S.timer = v != 0;
     else if (!strcmp(name, "grade_levels")) gr_on = v != 0;                    /* grade.c */
     else if (!strcmp(name, "grade_speed")) gr_speed = v > 0 && v <= 1 ? v : 1;  /* grade.c */
-    else if (!strcmp(name, "level_looks")) lk_on = v >= 2 ? 2 : v > 0 ? 1 : 0;  /* grade.c: wumrt_levels.ini (2: its 2.keys too) */
+    else if (!strcmp(name, "level_looks")) lk_on = v >= 3 ? 3 : v >= 2 ? 2 : v > 0 ? 1 : 0;  /* grade.c: wumrt_levels.ini (2: its 2.keys too; 3 = "2b": its 2. and 3.keys) */
     else return 0;
     return 1;
 }

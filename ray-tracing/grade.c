@@ -30,6 +30,7 @@ static struct {
     int m2;                         /* level_looks 2: the block has 2.keys (its stronger look) */
     float v1[15], gain1[6];         /* level_looks 2: the same without the 2.keys (as at 1) */
     float m2sun[3]; int m2only;     /* "2.sun R G B": its 2.look only while the game's sun is that colour */
+    int fgreen;                     /* "3.foliage_green 1": foliage boost on green hues only (2b) */
 } GR[GR_MAX];
 #define LK_MAX 16
 static struct {                     /* level_looks: a lighting preset of the game */
@@ -38,6 +39,7 @@ static struct {                     /* level_looks: a lighting preset of the gam
     float v[15], gain[6];           /* its grade (as a level's); sun_gain rgb, ambient_gain rgb */
     int m2;
     float v1[15], gain1[6];         /* without the 2.keys */
+    int fgreen;
 } LK[LK_MAX];
 static u32 n_lk;
 static int lk_on, lk_mode = -1, lk_light = -1;  /* level_looks; the mode of the file loaded; the preset matched */
@@ -109,7 +111,8 @@ static void grade_load(void)
         if (sscanf(s, "%15s%n", key, &n) != 1) continue;
         s += n;
         if (lk_on && key[0] >= '1' && key[0] <= '9' && key[1] == '.') {   /* level_looks: "2.gain" only in mode 2 */
-            if (key[0] - '0' != lk_on) continue;
+            int p = key[0] - '0';
+            if (p != lk_on && !(p >= 2 && p <= lk_on)) continue;    /* 2.keys count at 3 too: 2b = 2 + its 3.keys */
             memmove(key, key + 2, strlen(key + 2) + 1);
             pfx = lk_on >= 2;
             if (bv && pfx) { if (in_light) LK[n_lk - 1].m2 = 1; else GR[n_gr - 1].m2 = 1; }
@@ -127,6 +130,10 @@ static void grade_load(void)
                 bg[o] = a; bg[o + 1] = b; bg[o + 2] = c;
                 if (!pfx) { bg1[o] = a; bg1[o + 1] = b; bg1[o + 2] = c; }
             }
+            continue;
+        }
+        if (!strcmp(key, "foliage_green")) {
+            if (in_light) LK[n_lk - 1].fgreen = atoi(s) != 0; else GR[n_gr - 1].fgreen = atoi(s) != 0;
             continue;
         }
         if (in_light) {
@@ -329,7 +336,8 @@ static void looks_uniforms(GLuint prog, float night)
     set4(prog, "uGamma", gr_v[3], gr_v[4], gr_v[5], 0);
     set4(prog, "uGain", gr_v[6], gr_v[7], gr_v[8], gr_v[9]);
     set4(prog, "uLook", gr_con, lk_keep_blue, lk_keep_grey, gr_x[3]);
-    set4(prog, "uLook2", gr_x[0], gr_x[1], gr_x[2], gm2 || lm2 ? 1.0f : 0.0f);
+    /* .w: 0 = as at 1, 1 = the 2.look's path, 2 = the same with foliage on green hues only (2b) */
+    set4(prog, "uLook2", gr_x[0], gr_x[1], gr_x[2], gm2 ? (GR[gr_cur].fgreen ? 2.0f : 1.0f) : lm2 ? (LK[lk_light].fgreen ? 2.0f : 1.0f) : 0.0f);
 }
 
 /* Once a frame, at the tone pass: which level, blend towards its grade, set the uniforms. */
