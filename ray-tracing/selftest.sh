@@ -6,10 +6,14 @@ py -3 sandbox.py stop >/dev/null 2>&1
 sh build.sh 2>&1 | grep -E "error|built|cannot"
 # A start refused because all sandbox game places are in use prints BUSY: show it and exit 3,
 # so a caller can wait and retry (exit 0 would hide it behind "sandbox game is not running").
-START=$(sh go.sh 2>&1)
-echo "$START" | grep -E "start watch|BUSY"
+START=$(sh go.sh 2>&1); GORC=$?
+echo "$START" | grep -E "start watch|BUSY|^started|FAILED"
 if echo "$START" | grep -q "BUSY"; then
     echo "selftest not run: the sandbox could not start (BUSY)"
+    exit 3
+fi
+if [ "$GORC" -ne 0 ]; then          # 2026-12-04: any other refused/failed start (go.sh exits non-zero)
+    echo "selftest not run: the sandbox could not start (go.sh exit $GORC)"
     exit 3
 fi
 sleep 8
