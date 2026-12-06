@@ -1040,33 +1040,12 @@ a few ALU per pixel; the hash lookup is a few dozen compares per terrain draw.
 when on, live) reads `wumrt_levels.ini` instead: a grade for every level (05-32), and three fixes:
 
 - *Recognition by overlap.* Each level lists every terrain texture it draws; the level whose list
-  overlaps the set seen most wins (Dice: 2 x shared / (seen + listed), at least 0.3; once per load,
-  see *One level per load*). Levels share textures: High Stakes' are a subset of Grave Danger's, and the
+  overlaps the set in view most wins (Dice: 2 x shared / (in view + listed), at least 0.3, kept unless
+  another is 0.08 better). Levels share textures: High Stakes' are a subset of Grave Danger's, and the
   "most listed textures seen" rule gave it Grave Danger's moonlight grade (run 17's sweep log: All
   Cooped Up, Leek, Helter Skelter, Earn Your Crust and Schools got Crate Britain's; Alien Juice and
   Movie Mayhem Crop Circle's; Hook, Nobody Rides and Plaice Holder Apple Core's). The set in view
-  is logged as `looks: terrain set (N, level X): ...`, the choice as `looks: level X latched ...`.
-  *Ambiguity margin* (round 15, after Costa Del Danger got Shiver Me Timbers' look): when the best and
-  second-best level are closer than `level_margin` (top of the file, 0.1; 0 = off) no level is used, only
-  the light preset from the sun colour. Tonight's logged in-view sets: the clean ones (29-37 textures)
-  stay right; the mixed ones logged just after a load (59-64: the last level's textures still in view) go
-  ambiguous instead of naming the wrong level (2 of 6 did). Costa's own list was 15 of the 31 textures
-  listed for Shiver Me Timbers, which are all in view on a Costa load (round 13's first list had them as
-  Costa's): Costa now lists them too. Shiver Me Timbers' own load (logged 21:43, 33 textures) is its list
-  now: Costa's logged set goes to Costa (0.97, Shiver 0.58), Shiver's to Shiver (1.00, Hook 0.73).
-  *One level per load* (round 15, the latch): a level load is terrain again after 3 s or 60 frames
-  without (`looks: new level load`); the last level's textures are forgotten and the grade jumps to the
-  light preset's. The textures drawn since the load are then matched; a level is *sure* at overlap 0.3 or
-  more, `level_margin` ahead, and no other level's list still holding every texture seen (a view of the
-  High Stakes part of Grave Danger proves nothing) unless 80 % of its own list is seen. A sure level
-  latches once it has held 2 s (`looks: level X latched for this load`) and is kept until the next load
-  whatever later views show; until then the light preset only (`looks: no level yet (why)`; a sure
-  level that is overtaken first is `dropped`). Its grade then comes in over 1 s (smoothstep, the same at
-  any frame rate). Offline: of random viewing orders of each level's list, 13 % of Grave Danger's, 4 % of
-  Crop Circle's and 3.5 % of Apple Core's passed a moment where another level was sure (High Stakes,
-  Earn Your Crust, Hook ...); with the list-holds-all rule none, at the cost of High Stakes needing about
-  half its list seen. Offline checks: `sh out/r15/looks_test/run.sh` (the logged sets) and
-  `run_latch.sh` there (loads on a fake clock, PASS/FAIL).
+  is logged as `looks: terrain set (N, level X): ...`, the choice as `looks: level X (overlap ...)`.
 - *Lighting presets.* The game picks a time of day from a few presets (sun colour in the log's
   `rt: sun colour` line). `[light NAME]` blocks match one by `sun R G B` and can set `night` (replacing
   grade_auto's guess and the matte sky's), `sun_gain` / `ambient_gain` (the light the tracer gets) and a

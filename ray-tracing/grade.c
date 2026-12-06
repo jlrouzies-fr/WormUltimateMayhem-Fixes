@@ -32,9 +32,6 @@ static struct {
     float m2sun[3]; int m2only;     /* "2.sun R G B": its 2.look only while the game's sun is that colour */
 } GR[GR_MAX];
 #define LK_MAX 16
-#ifndef LK_FADE_MS
-#define LK_FADE_MS 1000.0f          /* level_looks: a latched level's grade comes in over this (ms) */
-#endif
 static struct {                     /* level_looks: a lighting preset of the game */
     char name[48];
     float sun[3], night;            /* the sun colour it matches; night 0..1 instead of grade_auto's (-1: keep) */
@@ -44,15 +41,9 @@ static struct {                     /* level_looks: a lighting preset of the gam
 } LK[LK_MAX];
 static u32 n_lk;
 static int lk_on, lk_mode = -1, lk_light = -1;  /* level_looks; the mode of the file loaded; the preset matched */
-static float lk_margin = 0.1f;    /* level_margin: best and second-best level closer than this = ambiguous */
 static float lk_keep_blue, lk_keep_grey, lk_g[6] = { 1, 1, 1, 1, 1, 1 }, gr_con = 1;  /* keep_blue, keep_grey; blended light gains, contrast */
 static float gr_x[4] = { 1, 1, 1, 1 };  /* blended grey_tint rgb, foliage (level_looks 2) */
 static float lk_sun[3];             /* the game's sun colour this frame (grade_light) */
-/* level_looks: one level per level load (looks_level). A load = terrain again after 3 s or 60 frames without. */
-static unsigned long lk_term_ms;    /* GetTickCount of the last terrain draw */
-static int lk_latched, lk_cand = -1, lk_snap = 1;  /* latched for this load; the sure level not yet latched; jump, no blend */
-static unsigned long lk_cand_ms, lk_latch_ms;      /* since when the sure level holds; when it latched (fade in) */
-static u32 lk_since, lk_said;       /* the frame the textures of this load count from; reasons logged this load */
 static u32 n_gr;
 static int gr_on, gr_loaded;
 static float gr_speed = 0.04f;
@@ -80,9 +71,8 @@ static void grade_load(void)
     gr_load_frame = gr_frame;
     gr_mtime = stat(gr_file(), &st) ? 0 : (long)st.st_mtime;
     n_gr = 0;
-    n_lk = 0; lk_keep_blue = 0; lk_keep_grey = 0; lk_margin = 0.1f;
+    n_lk = 0; lk_keep_blue = 0; lk_keep_grey = 0;
     gr_cur = -1;
-    lk_cand = -1; lk_since = gr_frame;  /* level_looks before its latch: the textures count again from here */
     if (!f) { rt_log("grade: no %s", gr_file()); lk_light = -1; return; }
     while (fgets(line, sizeof line, f)) {
         char *s = line, *h = strchr(line, '#'), key[16];
@@ -127,7 +117,6 @@ static void grade_load(void)
         if (!bv) {                  /* before the first block: settings of the whole file (level_looks) */
             if (lk_on && !in_light && !n_gr && !strcmp(key, "keep_blue")) lk_keep_blue = (float)atof(s);
             if (lk_on && !in_light && !n_gr && !strcmp(key, "keep_grey")) lk_keep_grey = (float)atof(s);
-            if (lk_on && !in_light && !n_gr && !strcmp(key, "level_margin")) lk_margin = (float)atof(s);
             continue;
         }
         if (lk_on && (!strcmp(key, "sun_gain") || !strcmp(key, "ambient_gain"))) {
@@ -174,36 +163,16 @@ static void grade_load(void)
     if (lk_light >= (int)n_lk || !lk_on) lk_light = -1;
     if (lk_on) {
         for (i = 0; was[0] && i < (int)n_gr; i++) if (!strcmp(GR[i].name, was)) gr_cur = i;
-        if (gr_cur < 0) lk_latched = 0;  /* the latched level is kept through a reload; gone from the file: chosen again */
         rt_log("looks: %u light presets, keep_blue %.2f, keep_grey %.2f", n_lk, lk_keep_blue, lk_keep_grey);
     }
 }
 
 int post_wants_terrain(void) { return S.on && (gr_on || lk_on); }
 
-/* level_looks: a new level load. The last level's textures are forgotten, no level until one is sure
-   again (looks_level), and the grade jumps to the light preset's instead of blending from the last level's. */
-static void looks_new_load(unsigned long now)
-{
-    u32 i;
-    if (lk_term_ms) rt_log("looks: new level load (terrain again after %.1f s): the light preset only until one level is sure for 2 s",
-                           (float)(now - lk_term_ms) * 0.001f);
-    else rt_log("looks: first terrain: the light preset only until one level is sure for 2 s");
-    memset(gr_recent, 0, sizeof gr_recent);
-    for (i = 0; i < n_gr; i++) memset(GR[i].seen, 0, sizeof GR[i].seen);
-    lk_latched = 0; lk_cand = -1; lk_said = 0; lk_since = gr_frame; lk_snap = 1;
-    gr_cur = -1;
-}
-
 void post_note_terrain(u32 hash)
 {
     u32 i, j, old = 0;
     if (!hash) return;
-    if (lk_on) {
-        unsigned long now = GetTickCount();
-        if (!lk_term_ms || now - lk_term_ms > 3000 || gr_frame - gr_terrain_seen > 60) looks_new_load(now);
-        lk_term_ms = now;
-    }
     gr_terrain_seen = gr_frame;
     for (i = 0; i < n_gr; i++)
         for (j = 0; j < GR[i].nhash; j++)
@@ -273,88 +242,48 @@ float post_sky_night(const float *col, float night)
     return m >= 0 && LK[m].night >= 0 ? LK[m].night : night;
 }
 
-/* Which level, once per level load: the terrain textures drawn since the load against every listed level
-   (Dice overlap). A level is sure when its overlap is 0.3 or more, level_margin above the next best, and no
-   other level's list still holds every texture seen (all of High Stakes is in Grave Danger: a view of that
-   part alone proves nothing) unless 80 % of its own list has been seen. A sure level latches once it has
-   held for 2 s, then stays until the next load whatever later views show; until then no level grade, the
-   light preset only. Every 3 s the set in view goes to the log when it has changed. */
+/* Which level: the listed one that overlaps the terrain textures in view most (Dice), kept unless
+   another one is clearly better. Every 3 s the set in view goes to the log when it has changed. */
 static void looks_level(void)
 {
     static u32 logged[64], n_logged;
-    static u32 nseen[GR_MAX];
-    u32 i, j, ns = 0, nw = 0, n, set[64], win[64];
-    float best = 0, second = 0, d;
-    int bi = -1, si = -1, cand = -1, why = 0, cov = -1;
-    char r[300];
+    u32 i, j, ns = 0, n, set[64];
+    float best = 0, second = 0, cur = -1, d;
+    int bi = -1;
     if (gr_frame - gr_terrain_seen >= 60) return;           /* no terrain (menus): keep the last level */
     if (gr_frame - gr_load_frame < 3) return;               /* just read again: the seen marks start over */
-    for (i = 0; i < 64; i++) {
-        if (!gr_recent[i].hash) continue;
-        if (gr_recent[i].seen >= lk_since) set[ns++] = gr_recent[i].hash;      /* since the load */
-        if (gr_frame - gr_recent[i].seen < 60) win[nw++] = gr_recent[i].hash;  /* in view (2 s) */
+    for (i = 0; i < 64; i++)
+        if (gr_recent[i].hash && gr_frame - gr_recent[i].seen < 60) set[ns++] = gr_recent[i].hash;
+    for (i = 0; i < n_gr; i++) {
+        if (!GR[i].nhash) continue;
+        for (n = 0, j = 0; j < GR[i].nhash; j++) n += GR[i].seen[j] && gr_frame + 1 - GR[i].seen[j] < 60;
+        d = 2.0f * (float)n / (float)(ns + GR[i].nhash);
+        if ((int)i == gr_cur) cur = d;
+        if (d > best) { second = best; best = d; bi = (int)i; } else if (d > second) second = d;
     }
-    if (!lk_latched && ns) {
-        unsigned long now = GetTickCount();
-        for (i = 0; i < n_gr; i++) {
-            nseen[i] = 0;
-            if (!GR[i].nhash) continue;
-            for (n = 0, j = 0; j < GR[i].nhash; j++) n += GR[i].seen[j] != 0;
-            nseen[i] = n;
-            d = 2.0f * (float)n / (float)(ns + GR[i].nhash);
-            if (d > best) { second = best; si = bi; best = d; bi = (int)i; } else if (d > second) { second = d; si = (int)i; }
-        }
-        r[0] = 0;
-        if (bi < 0 || best < 0.3f) {
-            why = 1;
-            sprintf(r, "best overlap %.2f%s%s, under 0.3", best, bi >= 0 ? ", " : "", bi >= 0 ? GR[bi].name : "");
-        } else if (si >= 0 && best - second < lk_margin) {
-            why = 2;
-            sprintf(r, "ambiguous: %.40s %.2f vs %.40s %.2f, level_margin %.2f", GR[bi].name, best, GR[si].name, second, lk_margin);
-        } else {
-            for (i = 0; i < n_gr; i++) if ((int)i != bi && GR[i].nhash && nseen[i] >= ns) cov = (int)i;
-            if (cov >= 0 && (float)nseen[bi] < 0.8f * (float)GR[bi].nhash) {
-                why = 3;
-                sprintf(r, "%.40s %.2f, but %.40s's list holds all %u textures seen and only %u of its %u are seen",
-                        GR[bi].name, best, GR[cov].name, ns, nseen[bi], GR[bi].nhash);
-            } else cand = bi;
-        }
-        if (cand != lk_cand) {
-            if (cand >= 0) sprintf(r, "%.40s is ahead now", GR[cand].name);
-            if (lk_cand >= 0) rt_log("looks: level %s dropped after %.1f s (%s)", GR[lk_cand].name, (float)(now - lk_cand_ms) * 0.001f, r);
-            if (cand >= 0) rt_log("looks: level %s sure (overlap %.2f, next best %s %.2f; %u terrain textures since the load): latches if it holds 2 s",
-                                  GR[cand].name, best, si >= 0 ? GR[si].name : "-", second, ns);
-            if (lk_cand >= 0) lk_said |= 1u << why;
-            lk_cand = cand; lk_cand_ms = now;
-        }
-        if (cand < 0 && !(lk_said & 1u << why)) {
-            lk_said |= 1u << why;
-            rt_log("looks: no level yet (%s; %u terrain textures since the load): the light preset only", r, ns);
-        }
-        if (cand >= 0 && now - lk_cand_ms >= 2000) {
-            gr_cur = cand; lk_latched = 1; lk_latch_ms = now;
-            rt_log("looks: level %s latched for this load (overlap %.2f, next best %s %.2f, held %.1f s; %u terrain textures since the load): "
-                   "its grade fades in over 1 s", GR[cand].name, best, si >= 0 ? GR[si].name : "-", second,
-                   (float)(now - lk_cand_ms) * 0.001f, ns);
-        }
+    if (best < 0.3f) bi = -1;
+    if (bi != gr_cur && !(gr_cur >= 0 && cur >= 0.3f && best < cur + 0.08f)) {
+        rt_log("looks: level %s (overlap %.2f, next best %.2f; %u terrain textures in view)",
+               bi >= 0 ? GR[bi].name : "(none listed matches: no level grade)", best, second, ns);
+        gr_cur = bi;
     }
-    if ((gr_frame % 90) == 0 && nw) {
+    if ((gr_frame % 90) == 0 && ns) {
         u32 diff = 0;
-        for (i = 0; i < nw; i++) {
-            for (j = 0; j < n_logged && logged[j] != win[i]; j++) ;
+        for (i = 0; i < ns; i++) {
+            for (j = 0; j < n_logged && logged[j] != set[i]; j++) ;
             diff += j == n_logged;
         }
-        diff += n_logged > nw - diff ? n_logged - (nw - diff) : 0;
+        diff += n_logged > ns - diff ? n_logged - (ns - diff) : 0;
         if (diff >= 3) {
             char buf[64 * 9 + 1];
             u32 a, b;
-            for (a = 1; a < nw; a++)                        /* sorted, so sets compare by eye */
-                for (b = a; b > 0 && win[b - 1] > win[b]; b--) { u32 x = win[b]; win[b] = win[b - 1]; win[b - 1] = x; }
-            for (a = 0; a < nw; a++) sprintf(buf + 9 * a, " %08x", win[a]);
-            buf[9 * nw] = 0;
-            rt_log("looks: terrain set (%u, level %s):%s", nw, gr_cur >= 0 ? GR[gr_cur].name : "none", buf);
-            memcpy(logged, win, nw * sizeof win[0]);
-            n_logged = nw;
+            for (a = 1; a < ns; a++)                        /* sorted, so sets compare by eye */
+                for (b = a; b > 0 && set[b - 1] > set[b]; b--) { u32 x = set[b]; set[b] = set[b - 1]; set[b - 1] = x; }
+            for (a = 0; a < ns; a++) sprintf(buf + 9 * a, " %08x", set[a]);
+            buf[9 * ns] = 0;
+            rt_log("looks: terrain set (%u, level %s):%s", ns, gr_cur >= 0 ? GR[gr_cur].name : "none", buf);
+            memcpy(logged, set, ns * sizeof set[0]);
+            n_logged = ns;
         }
     }
 }
@@ -362,8 +291,7 @@ static void looks_level(void)
 static void looks_uniforms(GLuint prog, float night)
 {
     static const float none[15] = { 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 };
-    float t[15], k, g, sp;
-    int ramp = 0;
+    float t[15], k, g;
     const float *gv = 0, *gg = 0, *lv = 0, *lg = 0;
     int i, gm2 = 0, lm2 = 0, lt = lk_light >= 0 && lk_light < (int)n_lk;
     if (gr_loaded && (gr_frame % 30) == 0) {
@@ -374,10 +302,6 @@ static void looks_uniforms(GLuint prog, float night)
     looks_level();
     /* the level's grade fades out at night unless `night 1`; the light preset's grade goes on top */
     k = gr_cur < 0 ? 0.0f : GR[gr_cur].night ? 1.0f : 1.0f - night;
-    if (gr_cur >= 0 && lk_latched) {    /* just latched: the level's grade comes in over 1 s (smoothstep), not in one step */
-        float r = (float)(GetTickCount() - lk_latch_ms) * (1.0f / LK_FADE_MS);
-        if (r < 1.0f) { k *= r * r * (3.0f - 2.0f * r); ramp = 1; }
-    }
     /* level_looks 2: a level's own 2.look (under its 2.sun, if it gives one) replaces the preset's 2.look,
        which then counts as at 1, so the two never stack; everything else as at 1 */
     if (gr_cur >= 0) {
@@ -393,16 +317,12 @@ static void looks_uniforms(GLuint prog, float night)
         for (i = 0; i < 3; i++) t[i] += lv[i];
         for (i = 3; i < 15; i++) t[i] *= lv[i];
     }
-    /* a new level load: straight to the light preset's, not from the last level's; during the latch's fade the
-       values follow it as it is (the per-frame blend on top would stretch it to ~2.5 s at 30 fps) */
-    sp = lk_snap || ramp ? 1.0f : gr_speed;
-    lk_snap = 0;
-    for (i = 0; i < 10; i++) gr_v[i] += (t[i] - gr_v[i]) * sp;
-    gr_con += (t[10] - gr_con) * sp;
-    for (i = 0; i < 4; i++) gr_x[i] += (t[11 + i] - gr_x[i]) * sp;
+    for (i = 0; i < 10; i++) gr_v[i] += (t[i] - gr_v[i]) * gr_speed;
+    gr_con += (t[10] - gr_con) * gr_speed;
+    for (i = 0; i < 4; i++) gr_x[i] += (t[11 + i] - gr_x[i]) * gr_speed;
     for (i = 0; i < 6; i++) {           /* the tracer's light: the preset's gains times the level's (faded at night like its grade) */
         g = (lg ? lg[i] : 1.0f) * (gg ? 1.0f + (gg[i] - 1.0f) * k : 1.0f);
-        lk_g[i] += (g - lk_g[i]) * sp;
+        lk_g[i] += (g - lk_g[i]) * gr_speed;
     }
     /* level_looks 2's own path in the shader only where a 2.look is active (night and sunny controls stay as at 1) */
     set4(prog, "uLift", gr_v[0], gr_v[1], gr_v[2], 1);
