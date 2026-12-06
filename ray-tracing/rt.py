@@ -121,7 +121,102 @@ def attach():
     return c
 
 
+# ---- one client at a time per game (2026-12-04) -------------------------------------------------
+# The harness has ONE command slot (cmd, args, path, cmd_seq/ack_seq) and one key table per game.
+# Two clients at once overwrite each other's sequence number: one never sees its answer ("no answer
+# within 20 s", run 21:18/21:20, an orphaned script) or its command never runs. So every client
+# holds rt_client.lock in the game's folder while it writes the slot: rt.py run as a command for its
+# whole run, library users (fx_watch.py, compare_mask.py ...) per command / camera call / key press.
+# Re-entrant inside one process; a lock whose process is gone is cleared; after LOCK_WAIT seconds a
+# second client gives up with "another client is using this game".
+LOCK_FILE = SANDBOX / "rt_client.lock"
+LOCK_WAIT = float(__import__("os").environ.get("WUMRT_LOCK_WAIT", "10"))
+_lock_depth = 0
+
+
+def _pid_alive(pid):
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenProcess.restype = wt.HANDLE
+    h = k32.OpenProcess(0x1000, False, pid)        # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return ctypes.get_last_error() == 5           # access denied: it exists
+    code = wt.DWORD()
+    ok = k32.GetExitCodeProcess(h, ctypes.byref(code))
+    k32.CloseHandle(h)
+    return bool(ok) and code.value == 259             # STILL_ACTIVE
+
+
+def client_lock():
+    """Take the game's client lock (re-entrant in this process)."""
+    global _lock_depth
+    import os
+    if _lock_depth or __import__("os").environ.get("WUMRT_PLAY") == "1":    # held already / rt-play read-only
+        _lock_depth += 1
+        return
+    me = os.getpid()
+    t0 = time.time()
+    while True:
+        try:
+            fd = os.open(LOCK_FILE, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            os.write(fd, f"{me} {time.strftime('%H:%M:%S')} {' '.join(sys.argv)[:200]}".encode("mbcs", "replace"))
+            os.close(fd)
+            _lock_depth = 1
+            return
+        except FileExistsError:
+            try:
+                info = LOCK_FILE.read_text(errors="replace").strip()
+                pid = int(info.split()[0])
+            except (OSError, ValueError, IndexError):
+                info, pid = "", 0
+            if pid == me:                              # left by this process (should not happen)
+                _lock_depth = 1
+                return
+            if pid and not _pid_alive(pid) or not pid and time.time() - t0 > 2:
+                try:                                   # stale: its process is gone (or the file is unreadable)
+                    LOCK_FILE.unlink()
+                    print(f"rt.py: cleared a stale client lock ({info or 'unreadable'})", file=sys.stderr)
+                except OSError:
+                    pass
+                continue
+            if time.time() - t0 > LOCK_WAIT:
+                sys.exit(f"another client is using this game (pid {pid}: {info.split(' ', 2)[-1] if info else '?'}); "
+                         f"waited {LOCK_WAIT:.0f} s. Run one client per game at a time.")
+            time.sleep(0.05)
+
+
+def client_unlock():
+    global _lock_depth
+    if _lock_depth == 0:
+        return
+    _lock_depth -= 1
+    if _lock_depth == 0 and __import__("os").environ.get("WUMRT_PLAY") != "1":
+        try:
+            info = LOCK_FILE.read_text(errors="replace").split()
+            if info and int(info[0]) == __import__("os").getpid():
+                LOCK_FILE.unlink()
+        except (OSError, ValueError):
+            pass
+
+
+def _unlock_all():
+    global _lock_depth
+    if _lock_depth:
+        _lock_depth = 1
+        client_unlock()
+
+
+__import__("atexit").register(_unlock_all)
+
+
 def command(c, cmd, path, timeout=20, check=True, raw=None):
+    client_lock()
+    try:
+        return _command(c, cmd, path, timeout, check, raw)
+    finally:
+        client_unlock()
+
+
+def _command(c, cmd, path, timeout=20, check=True, raw=None):
     if raw is not None:
         ctypes.memmove(ctypes.addressof(c) + Ctl.path.offset, raw, len(raw))
     else:
@@ -160,11 +255,15 @@ def print_log_since(pos, keep=lambda line: True):
 
 def freecam_io(c, mode, pose=None):
     raw = struct.pack("<5f", *pose) if pose else b"\0" * 20
-    c.arg[0] = mode
-    r = command(c, 14, None, raw=raw, check=False)
-    if r == 2:
-        sys.exit("no scene camera seen yet (is a match on screen?)")
-    return struct.unpack("<8f", ctypes.string_at(ctypes.addressof(c) + Ctl.path.offset, 32))
+    client_lock()
+    try:
+        c.arg[0] = mode
+        r = command(c, 14, None, raw=raw, check=False)
+        if r == 2:
+            sys.exit("no scene camera seen yet (is a match on screen?)")
+        return struct.unpack("<8f", ctypes.string_at(ctypes.addressof(c) + Ctl.path.offset, 32))
+    finally:
+        client_unlock()
 
 
 def freecam(c, a):
@@ -435,12 +534,16 @@ def press(c, name, ms):
     """Hold a key for ms AND at least 2 game frames, then let 2 frames pass released, so a slow
     game (heavy textures, a busy GPU) cannot miss the press or merge two presses."""
     dik, vk = KEYS[name.lower()]
-    c.dik[dik] = 1
-    c.vk[vk] = 1
-    time.sleep(ms / 1000)
-    wait_frames(c, 2)
-    c.dik[dik] = 0
-    c.vk[vk] = 0
+    client_lock()
+    try:
+        c.dik[dik] = 1
+        c.vk[vk] = 1
+        time.sleep(ms / 1000)
+        wait_frames(c, 2)
+    finally:
+        c.dik[dik] = 0
+        c.vk[vk] = 0
+        client_unlock()
     wait_frames(c, 2)
 
 
@@ -458,6 +561,8 @@ def main():
     if not a:
         sys.exit(__doc__)
     c = attach()
+    if a[0] not in ("status",):         # read-only status never waits; everything else is one client at a time
+        client_lock()
     if a[0] == "status":
         f0, t0 = c.frame, time.time()
         time.sleep(1)
