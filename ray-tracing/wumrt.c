@@ -1062,6 +1062,8 @@ static int smooth_on = 1;           /* correct the traced light for smooth-shade
    through thin parts and the catchlights in the eyes; 0 = off. */
 static float char_wrap, char_rim, char_trans, char_catch;
 static float skin_term;                 /* skin_terminator: warm band where the skin turns from the sun */
+static float skin_cgi;                  /* skin_cgi: soft waxy film skin (wider warm wrap, warm edge, broad sheen, sky rim) */
+static float eye_glint;                 /* eye_glint: a crisp sun / sky glint on each worm eye (eyeball and pupil) */
 static float hair_sheen;                /* hair_sheen: an anisotropic band of sun and sky on hair (wumrt_characters.ini "hair") */
 static float leaf_glow, leaf_wrap;      /* foliage (kind 4): light through leaves, soft wrap */
 static float sky_style, sky_clouds = 0.5f, sky_sun = 1.0f;   /* matte-painting sky (0 = off), cloud amount, sun disc */
@@ -1555,7 +1557,7 @@ static void before_draw(u32 kind, GLenum mode, u32 first, u32 count, GLenum ityp
             /* rtChar = (what this draw is on the worms: 0 nothing, 1 skin, 2 skin holding the eyes,
                3 an eye; light wrap; rim light; light through thin parts), rtChar2 = (catchlight
                strength, the world's up direction in eye space = row 1 of the view matrix). */
-            int kind = (char_wrap > 0 || char_rim > 0 || char_trans > 0 || char_catch > 0 || leaf_glow != 0 || leaf_wrap > 0 || hair_sheen > 0 || skin_term > 0)
+            int kind = (char_wrap > 0 || char_rim > 0 || char_trans > 0 || char_catch > 0 || leaf_glow != 0 || leaf_wrap > 0 || hair_sheen > 0 || skin_term > 0 || skin_cgi > 0 || eye_glint > 0)
                        ? rt_char_kind(fp->tex0) : 0;
             /* foliage: (4, wrap, 0, light through the leaf) */
             if (kind == 4)
@@ -1568,7 +1570,9 @@ static void before_draw(u32 kind, GLenum mode, u32 first, u32 count, GLenum ityp
             if ((kind == 1 || kind == 2) && (vp->have & 1)) note_char(&d, vp->model);
             if (tex_probe_on && (vp->have & 7) == 7 && fp->tex0) { probe_draw(&d, vp->model, vp->view, vp->proj, fp->tex0); probe_log(); }
             if (fp->p_rt_char2) real_cgGLSetParameter4f(fp->p_rt_char2, char_catch, vp->view[4], vp->view[5], vp->view[6]);
-            if (fp->p_rt_char3) real_cgGLSetParameter4f(fp->p_rt_char3, kind == 1 || kind == 2 ? skin_term : 0.0f, 0.0f, 0.0f, 0.0f);
+            if (fp->p_rt_char3) real_cgGLSetParameter4f(fp->p_rt_char3, kind == 1 || kind == 2 ? skin_term : 0.0f,
+                                                        kind == 1 || kind == 2 ? skin_cgi : 0.0f,
+                                                        eye_glint > 0 && (kind == 3 || (kind == 5 && rt_char_eyeball(fp->tex0))) ? eye_glint : 0.0f, 0.0f);
         }
         if ((vp->have & 1) && post_wants_worms()) {          /* depth of field: focus on the worm */
             int wk = rt_char_kind(fp->tex0);
@@ -2191,6 +2195,7 @@ static void read_settings(void)
     float cl_strength = 0, cl_scale = 160.0f, cl_speed = 6.0f;      /* moss: cloud shadows */
     int hold = 0;                                                   /* hold_drift */
     float sterm = 0;                                                /* skin_terminator */
+    float scgi = 0, eglint = 0;                                     /* skin_cgi, eye_glint */
     int gfix = 0;                                                   /* glasses_fix */
     int probe = 0; float probe_x = 0.5f, probe_y = 0.5f;            /* tex_probe */
     float hsheen = 0;                                               /* hair_sheen */
@@ -2226,6 +2231,8 @@ static void read_settings(void)
         if (sscanf(line, " %31[A-Za-z_] = %f", name, &v) != 2) continue;
         if (!strcmp(name, "hold_drift")) hold = v != 0;     /* (post.c reads it too) */
         if (!strcmp(name, "skin_terminator")) { sterm = v < 0 ? 0 : v > 3 ? 3 : v; continue; }
+        if (!strcmp(name, "skin_cgi")) { scgi = v < 0 ? 0 : v > 2 ? 2 : v; continue; }
+        if (!strcmp(name, "eye_glint")) { eglint = v < 0 ? 0 : v > 2 ? 2 : v; continue; }
         if (!strcmp(name, "glasses_fix")) { gfix = v != 0; continue; }
         if (!strcmp(name, "tex_probe")) { probe = v != 0; continue; }
         if (!strcmp(name, "tex_probe_x")) { probe_x = v; continue; }
@@ -2378,6 +2385,7 @@ static void read_settings(void)
     hold_drift = hold;
     life_setting("life_hold", (float)hold);   /* the life clock holds with it (textures r15) */
     skin_term = sterm;
+    skin_cgi = scgi; eye_glint = eglint;
     rt_set_glasses_fix(gfix);
     tex_probe_on = probe; tex_probe_x = probe_x; tex_probe_y = probe_y;
     hair_sheen = hsheen;

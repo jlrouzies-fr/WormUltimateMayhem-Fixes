@@ -620,6 +620,23 @@ CHAR_HELPER = """
 // holds the eyes (their near-white texels), 3 = an eye; light wrap; rim light; light through
 // thin parts), strengths 0 = off. rtChar2 = (catchlight strength, the world's up direction in
 // eye space). The tracer's sun visibility on skin turned away from the sun is the far side's.
+// eye_glint: a small crisp glint on a worm's eye (eyeball and pupil meshes): the sun mirrored where
+// it is lit, and a soft-box catchlight a little above the camera (the open sky as a photographer's
+// window), placed by the eye's own shape, not guessed from its texture. The worms' eyes are only
+// gently domed (n.h towards a light 30 degrees above the view stays under 0.95), so the soft box
+// sits about 20 degrees above the view: the glint lands on the upper inner part of each eye.
+// n, v, l, up in eye space.
+float3 RtEyeGlint( float3 n, float3 v, float3 l, float3 up, float rtSun, float sky, float3 dif, float3 amb )
+{
+	float3 hS = normalize( l + v );
+	float gS = smoothstep( 0.986f, 0.995f, dot( n, hS ) ) * rtSun * saturate( dot( n, l ) * 4 );
+	float3 k = normalize( up * 0.35f + v );
+	float3 hK = normalize( k + v );
+	float gK = smoothstep( 0.9935f, 0.9975f, dot( n, hK ) ) * sky;
+	float3 skyCol = amb * 1.3f + dot( amb, float3( 0.3f, 0.59f, 0.11f ) ) * 0.7f + 0.08f;	// sky-tinted but mostly white
+	return dif * ( gS * 1.4f ) + skyCol * gK;
+}
+
 void RtSkin( float4 rtChar, float4 rtChar2, float4 rtChar3, sampler2D rtMask, sampler2D rtRefl, float4 rtParams, float4 rtParams2,
 			 float4 wpos, float eyeDist, float3 inNormal, float3 inCamera, float3 inLight, float3 lightDiffuseCol,
 			 float3 lightAmbientCol, float rtSun, float3 texCol, float2 hairUv, inout float3 baseCol, inout float3 additiveCol )
@@ -690,6 +707,8 @@ void RtSkin( float4 rtChar, float4 rtChar2, float4 rtChar3, sampler2D rtMask, sa
 		float rimA = pow( 1 - saturate( dot( n, v ) ), 3 ) * sky * ( 0.6f + 0.4f * saturate( dot( n, up ) + 0.5f ) );
 		float3 rimColA = lerp( lightAmbientCol * 1.2f, lightDiffuseCol * rtSun, behind );
 		baseCol += rimColA * ( rimA * rtChar.z );
+		if ( rtChar3.z > 0 )
+			additiveCol += RtEyeGlint( n, v, l, up, rtSun, sky, lightDiffuseCol, lightAmbientCol ) * rtChar3.z;
 		float3 hA = normalize( l + v );
 		additiveCol += lightDiffuseCol * ( pow( saturate( dot( n, hA ) ), 12 ) * rtSun * 0.25f * rtChar.z );
 		if ( rtChar.x > 5.5f && rtChar.w > 0 )
@@ -747,7 +766,19 @@ void RtSkin( float4 rtChar, float4 rtChar2, float4 rtChar3, sampler2D rtMask, sa
 		float3 warmed = dot( baseCol, LUM ) * warmHue / dot( warmHue, LUM );
 		baseCol = lerp( baseCol, warmed, saturate( w ) * 0.8f * shade );
 		float wrapped = saturate( ( ndl + w ) / ( 1 + w ) );
-		baseCol += lightDiffuseCol * warm * ( max( wrapped - saturate( ndl ), 0 ) * rtSun );
+		float skc = rtChar3.y;
+		if ( skc > 0 )
+		{
+			// skin_cgi: the light wraps past the shadow edge per colour channel instead (red
+			// furthest, blue least), so the terminator turns warm on its own; one scalar give-back
+			// (0.93) keeps the lit side's hue and the worm no brighter overall; one wrap only
+			const float3 wc = float3( 0.55f, 0.28f, 0.14f );
+			float3 dc = saturate( ( ndl + wc ) / ( 1 + wc ) ) * 0.93f;
+			float3 dw = lerp( saturate( ndl ).xxx, dc, saturate( skc ) );
+			baseCol = max( baseCol + lightDiffuseCol * ( ( dw - saturate( ndl ) ) * rtSun ), 0 );
+		}
+		else
+			baseCol += lightDiffuseCol * warm * ( max( wrapped - saturate( ndl ), 0 ) * rtSun );
 		if ( rtChar3.x > 0 )
 		{
 			// skin_terminator (rtChar3.x): where the skin turns away from the sun it goes a
@@ -757,9 +788,20 @@ void RtSkin( float4 rtChar, float4 rtChar2, float4 rtChar3, sampler2D rtMask, sa
 			baseCol += lightDiffuseCol * float3( 0.5f, 0.12f, 0.05f ) * ( term * rtSun * rtChar3.x );
 		}
 		baseCol += lightDiffuseCol * warm * ( trans * saturate( -ndl * 3 ) * ( 0.4f + 0.6f * behind ) * rtChar.w );
-		float rim = pow( 1 - saturate( dot( n, v ) ), 3 ) * sky * ( 0.6f + 0.4f * saturate( dot( n, up ) + 0.5f ) );
+		float rim = pow( 1 - saturate( dot( n, v ) ), skc > 0 ? 4 : 3 ) * sky * ( 0.6f + 0.4f * saturate( dot( n, up ) + 0.5f ) );
 		float3 rimCol = lerp( lightAmbientCol * 1.3f, lightDiffuseCol * float3( 1.2f, 0.95f, 0.75f ) * rtSun, behind );
 		baseCol += rimCol * ( rim * rtChar.z );
+		if ( skc > 0 )
+		{
+			// skin_cgi highlight: two lobes as on film skin, a broad one (waxy) and a tighter one at
+			// a third of the weight (moist), both with Schlick Fresnel (F0 0.04) and a rough
+			// normalisation (e + 8) / 25, light-coloured (the sun only: in shade nothing changes)
+			float3 hC = normalize( l + v );
+			float nh = saturate( dot( n, hC ) );
+			float F = 0.04f + 0.96f * pow( 1 - saturate( dot( v, hC ) ), 5 );
+			float sp = min( ( pow( nh, 10 ) * 0.72f + pow( nh, 50 ) * ( 2.32f / 3 ) ) * F * saturate( ndl * 3 ) * rtSun, 0.6f );
+			additiveCol += lightDiffuseCol * ( sp * 2.0f * skc );
+		}
 	}
 	if ( rtChar.x > 2.5f && rtChar2.x > 0 )
 	{
@@ -768,6 +810,8 @@ void RtSkin( float4 rtChar, float4 rtChar2, float4 rtChar3, sampler2D rtMask, sa
 		float glint = saturate( ( min( texCol.r, min( texCol.g, texCol.b ) ) - 0.6f ) / 0.2f );
 		additiveCol += float3( 1, 1, 1 ) * ( glint * rtChar2.x * ( 0.6f + 0.4f * sky ) );
 	}
+	if ( rtChar.x > 2.5f && rtChar3.z > 0 )
+		additiveCol += RtEyeGlint( n, v, l, up, rtSun, sky, lightDiffuseCol, lightAmbientCol ) * rtChar3.z;
 }
 """
 CHAR_UNIFORMS = "\t\t\t\t\t\tuniform float4 rtChar,\n\t\t\t\t\t\tuniform float4 rtChar2,\n\t\t\t\t\t\tuniform float4 rtChar3,\n"

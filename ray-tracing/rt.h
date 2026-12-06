@@ -200,6 +200,7 @@ void rt_set_moss_rock(float strength);
 void rt_set_decor(float flowers, float mushrooms, float seashells, float vines);   /* moss decor (0 = off) */   /* moss: moss on rock tops (0 = off) */
 /* Characters (wumrt_characters.ini, same hash): what a texture is on the worms. 0 = nothing,
    1 = skin, 2 = skin whose texture also holds the eyes, 3 = an eye. */
+int rt_char_eyeball(u32 tex);       /* a worm's eyeball (wumrt_characters.ini "eyeball") */
 int rt_char_kind(u32 tex);
 /* The centre of the vertices a draw uses, in world space (row-vector model matrix applied).
    Returns 0 if it cannot tell. */

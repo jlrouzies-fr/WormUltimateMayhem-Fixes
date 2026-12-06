@@ -219,6 +219,8 @@ rim_light = 1   # worms: soft rim of sky or back light along their outline (0 = 
 catchlights = 1 # worms: the glint painted in their pupils shown at full brightness (0 = off, the default)
 glasses_fix = 0 # worms' glasses and eye whites (wumrt_characters.ini "glasses", listed as mirror glass / glossy plastic): 1 = an accessory with a soft varnish, so the face behind them stops mirroring the sky (0 = off, the default)
 skin_terminator = 0  # worms' skin: a broad warm-red band where it turns away from the sun, as film skin does (0 = off, the default; 1 = normal, up to 3)
+skin_cgi = 0    # worms' skin as in the CGI trailer: light wraps a little further and warms at the shadow edge, a broad soft sheen of sun and sky, a gentle sky rim (0 = off, the default; 1 = normal, up to 2)
+eye_glint = 0   # a small crisp glint of the sun and the sky on each worm eye, placed by the eye's round mesh (eyeball and pupil) (0 = off, the default; 1 = normal, up to 2)
 hair_sheen = 0  # worms' hair (wumrt_characters.ini "hair"): a broad anisotropic band of sun and sky and a stronger rim, so an afro reads as hair (0 = off, the default; 1 = normal, up to 3)
 contact_shadow = 2   # worms: soft dark patch where they touch the ground (0 = off, the default; 2 judged good; < 0 = debug view)
 contact_reach = 20   # how close, in world units
