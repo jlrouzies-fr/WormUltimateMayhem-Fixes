@@ -104,6 +104,12 @@ const u8 *rt_buffer_data(u32 id, u32 *size, u32 *version);
 
 void rt_set_enabled(int on);
 void rt_set_soft(int samples, float radius_degrees, int filter_radius);
+/* film-post (round 15): with a mask coarser than the view, the sun blur radius (mask pixels) for pixels
+   that have settled (8+ frames accumulated); -1 = off (filter as set). 0/1 at scale 0.25 keep the
+   blur near scale 1's width on screen. */
+void rt_set_filter_lowres(int radius);
+void rt_set_refl_hi(int on);
+void rt_set_speck_soft(int on);
 /* Mask resolution relative to the viewport, and an upper limit on its pixel count (0 = keep
    the current limit). */
 void rt_set_scale(float scale, float max_pixels);
@@ -133,6 +139,12 @@ void rt_set_sun_probe_n(int n);
 void rt_set_sun_probe_guard(int on);
 /* textures: refl_linear = 1: the sea's reflection texture is filtered bilinearly (smooth at scale < 1). 0 = off. */
 void rt_set_refl_linear(int on);
+/* film-post upsample (round 15): 0 off; 1..3 = shift the coarse mask's rays every frame and keep a
+   view-size result (wumrt_upsample.comp: 1 coarse blend + own result at edges, 2 own result kept
+   within the coarse range, 3 own result as is). The shaders read the view-size result. */
+void rt_set_upsample(int mode);
+int rt_upsample_on(void);
+void rt_set_upsample_post(int on);   /* 1: depth of field, haze, motion blur and life read that result too */
 /* textures: gi_reach = R: sky rays in GI mode stop at R world units (farther = open sky). 0 = unlimited. */
 void rt_set_gi_reach(float reach);
 /* textures: sun_probes = 1 or 2: where last frame's sun at the same surface was all lit or all

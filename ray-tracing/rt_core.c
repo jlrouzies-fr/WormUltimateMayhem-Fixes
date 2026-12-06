@@ -17,6 +17,7 @@
 #include "rt.h"
 #include "fx.h"
 #include "life.h"
+int post_light_look(float *sun, float *amb);    /* post.c (grade.c level_looks): the lighting preset's gains */
 
 struct rt_stats rt_stats;
 
@@ -303,6 +304,9 @@ static struct {
     int denoise;                                    /* filter passes for the indirect light */
     u32 last_cam, last_cam_frame;                   /* the scene camera whose draws are going on */
     int filter_radius;
+    int refl_hi; GLint u_refl_hi, u_refl_lo;                    /* film-post: refl_hi, the sea's reflection at 2x the mask size */
+    int speck_soft;                                 /* film-post: soften isolated dark sun texels of a coarse mask */
+    int filter_lowres1;                             /* film-post: 1 + sun blur radius of settled pixels with a coarse mask (0 = off) */
     int sky_rays; float sky_dist, sky_strength;     /* sky visibility (ambient occlusion) */
     float bounce;                                   /* strength of bounced sunlight, 0 = off */
     float accum;                                    /* weight of last frame's sky/bounce result, 0 = off */
@@ -317,13 +321,16 @@ static struct {
     GLint u_cloud; float cloud[3];                 /* moss: cloud shadows: strength, size, speed (rt_set_clouds) */
     int sun_probes; GLint u_sun_cut;                /* textures: fewer sun probes where history is uniform (rt_set_sun_probes) */
     int gpu_profile;                                /* textures: GPU time per pass (rt_set_gpu_profile) */
-    GLuint pq[6]; u32 pq_issued; int pq_pending; double pq_sum[6]; int pq_n;
+    GLuint pq[7]; u32 pq_issued; int pq_pending; double pq_sum[7]; int pq_n;   /* [6] = upsample */
     int refl_linear;                                /* textures: the sea's reflection filtered bilinearly (rt_set_refl_linear) */
     int sun_probe_guard; float gi_reach;            /* textures: rt_set_sun_probe_guard, rt_set_gi_reach */
     int sun_probe_n; GLint u_sun_n;                 /* textures: sun probe rays (rt_set_sun_probe_n) */
     int gi_rate; float gi_far;                      /* cheaper indirect light: see rt_set_gi_rate */
     int gi_res;                                     /* 2: sky and bounce rays at a quarter of the pixels (gires_ready) */
     GLuint gprog; int g_failed; GLint g_eye, g_base, g_dx, g_dy, g_res, u_gi_res;
+    int upsample_post;                              /* film-post: the post passes read the view-size result too */
+    GLuint uprog; int u_failed, upsample;           /* film-post: upsample (wumrt_upsample.comp), mode 0 = off */
+    GLint up_eye, up_base, up_dx, up_dy, up_prev_vp, up_prev_eye, up_info, up_mode;
     u32 gpu_node_cap, gpu_tri_cap;
     GLint u_eye, u_base, u_dx, u_dy, u_sun, u_params, u_counts;
     int query_pending;
@@ -335,6 +342,7 @@ static struct {
         GLuint raw, sky, mask[2], bounce[2], out, out_bounce;   /* mask/bounce: this frame's and last frame's */
         GLuint acc[2], mom[2];      /* accumulated over time, unfiltered: sky/indirect light; its moments, sun, frame count */
         int refl_lin;               /* textures: filter currently set on refl (1 = linear) */
+        GLuint refl_hi; int rhw, rhh; u32 rh_frame;   /* film-post refl_hi: 2x the mask size, its size, frame written */
         GLuint tmp[2], refl;        /* filter passes' scratch; what the sea mirrors */
         int has_refl, tex_bound;
         u32 w, h, vw, vh;
@@ -343,6 +351,8 @@ static struct {
         GLuint vis_tex, vis_depth, vis_fbo; u32 vis_w, vis_h;    /* primary = depth: the id buffer */
         GLuint cs; int gires;       /* gi_res = 2: contact shadow per pixel (R16F); whether this frame used it */
         u32 hist_frame; float prev_vp[16], prev_eye[3];         /* when and from where mask[cur] was made */
+        GLuint hm[2], hb[2], hr[2]; u32 hw, hh; int hcur, hok;  /* film-post upsample: the result at the view's size */
+        u32 h_frame; float h_prev_vp[16], h_prev_eye[3];        /* (mask, indirect light, reflection) and its camera */
     } cams[MAX_CAMS];
     float scale;            /* mask size relative to the viewport */
     float max_pixels;       /* and its upper limit */
@@ -2494,6 +2504,8 @@ static int load_program(void)
         begin_program(&LP[3], "wumrt_atrous.comp", NULL);
         lp_busy = 1;
         R.want_reload = 0;
+        if (R.uprog) gl.DeleteProgram(R.uprog);         /* film-post upsample: compiled again on its next use */
+        R.uprog = 0; R.u_failed = 0;
     }
     for (k = 0; k < 4; k++) {
         int r = LP[k].stage < 0 ? -1 : poll_program(&LP[k], 0);
@@ -2533,6 +2545,8 @@ static int load_program(void)
     R.a_dy = gl.GetUniformLocation(aprog, "uDy");
     R.a_step = gl.GetUniformLocation(aprog, "uStep");
     R.u_reflect = gl.GetUniformLocation(prog, "uReflect");
+    R.u_refl_hi = gl.GetUniformLocation(prog, "uReflHi");   /* film-post refl_hi */
+    R.u_refl_lo = gl.GetUniformLocation(prog, "uReflLo");
     R.u_char = gl.GetUniformLocation(prog, "uChar");
     R.u_caps = gl.GetUniformLocation(prog, "uCaps");
     R.u_leaf = gl.GetUniformLocation(prog, "uLeaf");
@@ -2934,6 +2948,7 @@ static void forget_gl_objects(void)
     R.prog = R.fprog = R.tprog = R.aprog = 0;
     R.vprog = R.vao = R.buf_xf = 0; R.v_failed = 0;
     R.gprog = 0; R.g_failed = 0;
+    R.uprog = 0; R.u_failed = 0;
     fx_forget();
     R.buf_nodes = R.buf_tris = R.buf_tlas = R.buf_inst = R.buf_alpha = R.buf_stat = R.query = 0;
     R.buf_mat = 0; mats_dirty = 1;
@@ -2951,6 +2966,8 @@ static void forget_gl_objects(void)
         c->w = c->h = 0;
         c->vis_tex = c->vis_depth = c->vis_fbo = 0; c->vis_w = c->vis_h = 0;
         c->cs = 0; c->gires = 0;
+        memset(c->hm, 0, sizeof c->hm); memset(c->hb, 0, sizeof c->hb); memset(c->hr, 0, sizeof c->hr);
+        c->hw = c->hh = 0; c->hok = 0;
         c->ok = 0;
     }
     R.ncams = 0;
@@ -2987,7 +3004,7 @@ static int ensure_gpu(void)
             gl.BindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
         }
         gl.GenQueries(1, &R.query);
-        gl.GenQueries(6, R.pq);
+        gl.GenQueries(7, R.pq);
     }
     if (!R.prog || R.want_reload || lp_busy) {
         int had = R.prog != 0 && rt_stats.error != 2;
@@ -3021,6 +3038,7 @@ static int ensure_mask(struct cam *c, u32 w, u32 h)
         glDeleteTextures(2, c->mask); glDeleteTextures(2, c->bounce);
         glDeleteTextures(2, c->acc); glDeleteTextures(2, c->mom); glDeleteTextures(2, c->tmp);
         glDeleteTextures(1, &c->refl);
+        if (c->refl_hi) { glDeleteTextures(1, &c->refl_hi); c->refl_hi = 0; c->rhw = c->rhh = 0; }
         if (c->cs) { glDeleteTextures(1, &c->cs); c->cs = 0; }
     }
     c->raw = make_texture(GL_RGBA16F, w, h);
@@ -3321,14 +3339,112 @@ static int gires_ready(struct cam *c, u32 w, u32 h)
     return 1;
 }
 
+/* ---- film-post upsample: the traced result at the view's own size ---------------------
+   With a mask coarser than the view (scale 0.25 = one ray per 4 x 4 screen pixels) the camera is
+   shifted by part of a mask pixel every frame, so over n x n frames every screen pixel gets a ray
+   of its own; wumrt_upsample.comp keeps each pixel's own result (reprojected) and the shaders read
+   that instead of the coarse mask. upsample = 0 changes nothing (no shift, no pass). */
+static void upsample_shift(u32 frame, u32 n, float *o)
+{
+    static const unsigned char b4[16] = { 0, 10, 2, 8, 5, 15, 7, 13, 1, 11, 3, 9, 4, 14, 6, 12 };    /* 4 x 4 ordered dither */
+    static const unsigned char b2[4] = { 0, 3, 1, 2 };
+    u32 k = frame % (n * n), cell = n == 4 ? b4[k] : n == 2 ? b2[k] : (k * (n + 1)) % (n * n);
+    o[0] = ((float)(cell % n) + 0.5f) / (float)n - 0.5f;
+    o[1] = ((float)(cell / n) + 0.5f) / (float)n - 0.5f;
+}
+
+static int upsample_ready(void)
+{
+    if (!R.uprog && !R.u_failed) {
+        R.uprog = compile_program("wumrt_upsample.comp", NULL);
+        if (!R.uprog) { R.u_failed = 1; rt_log("rt: upsample: wumrt_upsample.comp did not compile; the coarse mask is used"); return 0; }
+        R.up_eye = gl.GetUniformLocation(R.uprog, "uEye");
+        R.up_base = gl.GetUniformLocation(R.uprog, "uBase");
+        R.up_dx = gl.GetUniformLocation(R.uprog, "uDx");
+        R.up_dy = gl.GetUniformLocation(R.uprog, "uDy");
+        R.up_prev_vp = gl.GetUniformLocation(R.uprog, "uPrevVP");
+        R.up_prev_eye = gl.GetUniformLocation(R.uprog, "uPrevEye");
+        R.up_info = gl.GetUniformLocation(R.uprog, "uInfo");
+        R.up_mode = gl.GetUniformLocation(R.uprog, "uMode");
+        rt_log("rt: upsample: pass ready (mode %d)", R.upsample);
+    }
+    return R.uprog != 0;
+}
+
+static void upsample_pass(struct cam *c, const float *vpm0, const double *eye, u32 w, u32 h, const float *shift)
+{
+    double ivp[16], pt[3][3];
+    u32 vw = c->vw, vh = c->vh;
+    GLint act = 0, prev[3];
+    GLuint src[3];
+    int k, n, nxt, hist;
+    if (!upsample_ready() || !invert4(vpm0, ivp)) return;
+    if (!c->hm[0] || c->hw != vw || c->hh != vh) {
+        GLint pb = 0;
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &pb);
+        if (c->hm[0]) { glDeleteTextures(2, c->hm); glDeleteTextures(2, c->hb); glDeleteTextures(2, c->hr); }
+        for (k = 0; k < 2; k++) {
+            c->hm[k] = make_texture(GL_RGBA16F, vw, vh);
+            c->hb[k] = make_texture(GL_RGBA16F, vw, vh);
+            c->hr[k] = make_texture(GL_RGBA16F, vw, vh);
+        }
+        glBindTexture(GL_TEXTURE_2D, (GLuint)pb);
+        c->hw = vw; c->hh = vh; c->hcur = 0;
+        c->h_frame = 0xfffffff0u;
+        rt_log("rt: upsample: textures %ux%u for camera %d (mask %ux%u)", vw, vh, (int)(c - R.cams), w, h);
+    }
+    /* rays through the view's own pixel centres (not shifted) */
+    for (n = 0; n < 3; n++) {
+        double x = n == 1 ? 1 : 0, y = n == 2 ? 1 : 0;
+        double nx = 2 * (x + 0.5) / vw - 1, ny = 2 * (y + 0.5) / vh - 1, q[4];
+        for (k = 0; k < 4; k++) q[k] = nx * ivp[0 * 4 + k] + ny * ivp[1 * 4 + k] - ivp[2 * 4 + k] + ivp[3 * 4 + k];
+        for (k = 0; k < 3; k++) pt[n][k] = q[k] / q[3];
+    }
+    nxt = c->hcur ^ 1;
+    hist = c->h_frame + 1 == R.frame;
+    src[0] = c->out; src[1] = c->has_sky ? c->out_bounce : c->out; src[2] = c->refl ? c->refl : c->out;
+    gl.MemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
+    gl.UseProgram(R.uprog);
+    gl.Uniform3f(R.up_eye, (float)eye[0], (float)eye[1], (float)eye[2]);
+    gl.Uniform3f(R.up_base, (float)pt[0][0], (float)pt[0][1], (float)pt[0][2]);
+    gl.Uniform3f(R.up_dx, (float)(pt[1][0] - pt[0][0]), (float)(pt[1][1] - pt[0][1]), (float)(pt[1][2] - pt[0][2]));
+    gl.Uniform3f(R.up_dy, (float)(pt[2][0] - pt[0][0]), (float)(pt[2][1] - pt[0][1]), (float)(pt[2][2] - pt[0][2]));
+    gl.UniformMatrix4fv(R.up_prev_vp, 1, GL_FALSE, c->h_prev_vp);
+    gl.Uniform3f(R.up_prev_eye, c->h_prev_eye[0], c->h_prev_eye[1], c->h_prev_eye[2]);
+    gl.Uniform4f(R.up_info, (float)w, (float)h, shift[0], shift[1]);
+    gl.Uniform4f(R.up_mode, (float)R.upsample, hist ? 1.0f : 0.0f, 64.0f, 0.0f);
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &act);
+    for (k = 0; k < 3; k++) {
+        gl.ActiveTexture(GL_TEXTURE0 + 12 + k);
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev[k]);
+        glBindTexture(GL_TEXTURE_2D, src[k]);
+    }
+    gl.BindImageTexture(0, c->hm[c->hcur], 0, GL_FALSE, 0, GL_READ_ONLY, GL_RGBA16F);
+    gl.BindImageTexture(1, c->hb[c->hcur], 0, GL_FALSE, 0, GL_READ_ONLY, GL_RGBA16F);
+    gl.BindImageTexture(2, c->hr[c->hcur], 0, GL_FALSE, 0, GL_READ_ONLY, GL_RGBA16F);
+    gl.BindImageTexture(3, c->hm[nxt], 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
+    gl.BindImageTexture(4, c->hb[nxt], 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
+    gl.BindImageTexture(5, c->hr[nxt], 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
+    gl.DispatchCompute((vw + 7) / 8, (vh + 7) / 8, 1);
+    for (k = 2; k >= 0; k--) {
+        gl.ActiveTexture(GL_TEXTURE0 + 12 + k);
+        glBindTexture(GL_TEXTURE_2D, (GLuint)prev[k]);
+    }
+    gl.ActiveTexture((GLenum)act);
+    c->hcur = nxt; c->hok = 1;
+    memcpy(c->h_prev_vp, vpm0, sizeof c->h_prev_vp);
+    for (k = 0; k < 3; k++) c->h_prev_eye[k] = (float)eye[k];
+    c->h_frame = R.frame;
+}
+
 static int trace(struct cam *c)
 {
     const float *view = c->view, *proj = c->proj;
     GLint vp[4], prev_prog = 0;
     double iv[16], ivp[16], eye[3], base[3], px[3], py[3], sun[3], len;
-    float vpm[16];
+    float vpm[16], vpm0[16], shift[2] = { 0, 0 };
     u32 w, h;
-    int i, j, k, prof;
+    int i, j, k, prof, up = 0;
     double t0 = qpc_us();
 
     glGetIntegerv(GL_VIEWPORT, vp);
@@ -3349,6 +3465,17 @@ static int trace(struct cam *c)
             for (k = 0; k < 4; k++) s += (double)view[i * 4 + k] * proj[k * 4 + j];
             vpm[i * 4 + j] = (float)s;
         }
+    memcpy(vpm0, vpm, sizeof vpm0);
+    c->hok = 0;
+    if (R.upsample && c->vw >= 2 * w) {     /* film-post upsample: shift by part of a mask pixel (clip x += a w) */
+        u32 n = (u32)((float)c->vw / (float)w + 0.5f);
+        upsample_shift(R.frame, n, shift);
+        for (k = 0; k < 4; k++) {
+            vpm[k * 4 + 0] += -2.0f * shift[0] / (float)w * vpm[k * 4 + 3];
+            vpm[k * 4 + 1] += -2.0f * shift[1] / (float)h * vpm[k * 4 + 3];
+        }
+        up = 1;
+    }
     if (!invert4(view, iv) || !invert4(vpm, ivp) || fabs(iv[15]) < 1e-12) return 0;
     for (k = 0; k < 3; k++) eye[k] = iv[12 + k] / iv[15];
 #define UNPROJECT(out, x, y) do { double nx = 2 * ((x) + 0.5) / w - 1, ny = 2 * ((y) + 0.5) / h - 1, q[4]; \
@@ -3397,7 +3524,7 @@ static int trace(struct cam *c)
         int light_ok = R.frame - R.light_frame < 600;
         float sun_col[3] = { 1.0f, 1.0f, 1.0f }, amb[3] = { 0.45f, 0.45f, 0.45f }, gain, mean_lum, amb_lum, fb[3];
         GLint act = 0, prev_arr = 0, prev_2d = 0;
-        if (light_ok) { memcpy(sun_col, R.sun_col, 12); memcpy(amb, R.amb_col, 12); }
+        if (light_ok) { memcpy(sun_col, R.sun_col, 12); memcpy(amb, R.amb_col, 12); post_light_look(sun_col, amb); }   /* grade.c level_looks */
         gl.Uniform4f(R.u_sky, (float)R.sky_rays, gi ? (R.gi_reach > 0 ? R.gi_reach : 1e30f) : R.sky_dist,   /* textures: gi_reach */ gi ? 2.0f : R.bounce > 0 ? 1.0f : 0.0f,
                      R.accum > 0 ? (float)(R.frame & 63) : 0.0f);
         gl.Uniform4f(R.u_sun_cut, hist ? (float)R.sun_probes : 0.0f, 0.0f, 0.0f, 0.0f);   /* textures: sun_probes */
@@ -3513,10 +3640,41 @@ static int trace(struct cam *c)
         glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev);
         if (vis) glBindTexture(GL_TEXTURE_2D, c->vis_tex);
         gl.ActiveTexture((GLenum)act);
+        if (R.u_refl_hi >= 0) gl.Uniform4f(R.u_refl_hi, 0.0f, 0.0f, 0.0f, 0.0f);
         if (c->gires) {         /* each of the four grids gets whole workgroups (see uGiRes in the shader) */
             u32 hw = (((w + 1) / 2) + 7) & ~7u, hh = (((h + 1) / 2) + 7) & ~7u;
             gl.DispatchCompute(2 * hw / 8, 2 * hh / 8, 1);
         } else gl.DispatchCompute((w + 7) / 8, (h + 7) / 8, 1);
+        /* film-post refl_hi: the sea's reflection again at 2x the mask size, sea pixels only (same
+           program and bindings; the hi texture takes image unit 6, which the pass above wrote) */
+        if (R.refl_hi && R.u_refl_hi >= 0 && R.u_refl_lo >= 0 && c->has_refl && R.refl_linear != 2 && c->vw > w + w / 4) {
+            GLint act15 = 0, prev15 = 0;
+            if (!c->refl_hi || c->rhw != 2 * (int)w || c->rhh != 2 * (int)h) {
+                GLint pt = 0;
+                glGetIntegerv(GL_TEXTURE_BINDING_2D, &pt);
+                if (c->refl_hi) glDeleteTextures(1, &c->refl_hi);
+                c->refl_hi = make_texture(GL_RGBA16F, 2 * w, 2 * h);
+                c->rhw = 2 * (int)w; c->rhh = 2 * (int)h;
+                glBindTexture(GL_TEXTURE_2D, (GLuint)pt);
+                rt_log("rt: refl_hi texture %dx%d", c->rhw, c->rhh);
+            }
+            gl.MemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);  /* the 0.25 reflection, read below */
+            glGetIntegerv(GL_ACTIVE_TEXTURE, &act15);
+            gl.ActiveTexture(GL_TEXTURE0 + 15);
+            glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev15);
+            glBindTexture(GL_TEXTURE_2D, c->refl);
+            gl.ActiveTexture((GLenum)act15);
+            gl.Uniform1i(R.u_refl_lo, 15);
+            gl.Uniform4f(R.u_refl_hi, 1.0f, 0.0f, 0.0f, 0.0f);
+            gl.BindImageTexture(6, c->refl_hi, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
+            gl.DispatchCompute((2 * w + 7) / 8, (2 * h + 7) / 8, 1);
+            gl.ActiveTexture(GL_TEXTURE0 + 15);
+            glBindTexture(GL_TEXTURE_2D, (GLuint)prev15);
+            gl.ActiveTexture((GLenum)act15);
+            gl.Uniform4f(R.u_refl_hi, 0.0f, 0.0f, 0.0f, 0.0f);
+            gl.BindImageTexture(6, c->refl, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
+            c->rh_frame = R.frame;
+        }
         if (vis) {
             gl.ActiveTexture(GL_TEXTURE0 + 12);
             glBindTexture(GL_TEXTURE_2D, (GLuint)prev);
@@ -3576,7 +3734,9 @@ static int trace(struct cam *c)
         gl.MemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
         gl.UseProgram(R.fprog);
         RAYS(R.f_eye, R.f_base, R.f_dx, R.f_dy);
-        gl.Uniform4f(R.f_params, R.samples > 1 ? (float)R.filter_radius : 0.0f, R.sky_rays > 0 ? 2.0f : 0.0f, 0.0f, 0.0f);
+        gl.Uniform4f(R.f_params, R.samples > 1 ? (float)R.filter_radius : 0.0f, R.sky_rays > 0 ? 2.0f : 0.0f,
+                     R.filter_lowres1 > 0 && c->vw > w + w / 4 ? (float)(R.filter_lowres1 - 1) : -1.0f,
+                     R.speck_soft && c->vw > w + w / 4 ? 1.0f : 0.0f);    /* film-post speck_soft */
         gl.BindImageTexture(2, c->acc[nxt], 0, GL_FALSE, 0, GL_READ_ONLY, GL_RGBA16F);
         gl.BindImageTexture(4, c->mom[nxt], 0, GL_FALSE, 0, GL_READ_ONLY, GL_RGBA16F);
         gl.BindImageTexture(0, c->mask[nxt], 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
@@ -3625,6 +3785,11 @@ static int trace(struct cam *c)
         memcpy(c->prev_vp, vpm, sizeof c->prev_vp);
         for (k = 0; k < 3; k++) c->prev_eye[k] = (float)eye[k];
         c->hist_frame = R.frame;
+    }
+    if (up && c->out) {
+        if (prof) { gl.BeginQuery(GL_TIME_ELAPSED, R.pq[6]); R.pq_issued |= 1u << 6; }
+        upsample_pass(c, vpm0, eye, w, h, shift);
+        if (prof) gl.EndQuery(GL_TIME_ELAPSED);
     }
     if (i) { gl.EndQuery(GL_TIME_ELAPSED); R.query_pending = 1; }
     if (prof) R.pq_pending = 1;
@@ -3680,6 +3845,11 @@ GLuint rt_prepare_main(const float *view, const float *proj, int landscape, floa
     if (c->has_sky && c->gi) mask_size[2] = -1.0f;          /* negative: the second texture is all the indirect light */
     mask_size[3] = c->has_sky ? R.bounce : 0.0f;            /* how much bounced sunlight to add */
     *bounce_texture = c->has_sky ? c->out_bounce : c->out;  /* something valid to sample either way */
+    if (R.upsample && c->hok && c->h_frame == R.frame) {     /* film-post upsample: the view-size result */
+        mask_size[0] = (float)c->vw; mask_size[1] = (float)c->vh;
+        *bounce_texture = c->hb[c->hcur];
+        return c->hm[c->hcur];
+    }
     return c->out;
 }
 
@@ -3739,11 +3909,11 @@ void rt_frame_end(void)
     }
     if (R.pq_pending && gl_state > 0) {     /* textures: gpu_profile */
         GLuint avail = 1, ns = 0, k, last = 0;
-        for (k = 0; k < 6; k++) if (R.pq_issued & (1u << k)) last = k;
+        for (k = 0; k < 7; k++) if (R.pq_issued & (1u << k)) last = k;
         gl.GetQueryObjectuiv(R.pq[last], GL_QUERY_RESULT_AVAILABLE, &avail);
         if (avail) {
             double total = 0;
-            for (k = 0; k < 6; k++) {
+            for (k = 0; k < 7; k++) {
                 if (!(R.pq_issued & (1u << k))) continue;
                 gl.GetQueryObjectuiv(R.pq[k], GL_QUERY_RESULT, &ns);
                 R.pq_sum[k] += ns / 1000.0; total += ns / 1000.0;
@@ -3756,9 +3926,10 @@ void rt_frame_end(void)
                 for (k = 0; k < 6; k++) rt_pass_us[1 + k] = (u32)(R.pq_sum[order[k]] / 120.0);
                 rt_pass_us[0]++;
                 rt_log("rt: GPU per pass, mean of 120 frames: trace %.2f ms, gi_res fill %.2f, temporal %.2f, filter %.2f, "
-                       "indirect-light passes %.2f, effects lights %.2f; total %.2f ms (mask %ux%u)", R.pq_sum[0] / 120e3,
+                       "indirect-light passes %.2f, effects lights %.2f, upsample %.2f; total %.2f ms (mask %ux%u)", R.pq_sum[0] / 120e3,
                        R.pq_sum[5] / 120e3, R.pq_sum[1] / 120e3, R.pq_sum[2] / 120e3, R.pq_sum[3] / 120e3, R.pq_sum[4] / 120e3,
-                       (R.pq_sum[0] + R.pq_sum[1] + R.pq_sum[2] + R.pq_sum[3] + R.pq_sum[4] + R.pq_sum[5]) / 120e3,
+                       R.pq_sum[6] / 120e3,
+                       (R.pq_sum[0] + R.pq_sum[1] + R.pq_sum[2] + R.pq_sum[3] + R.pq_sum[4] + R.pq_sum[5] + R.pq_sum[6]) / 120e3,
                        rt_stats.mask_w, rt_stats.mask_h);
                 memset(R.pq_sum, 0, sizeof R.pq_sum); R.pq_n = 0;
             }
@@ -3786,6 +3957,13 @@ void rt_set_enabled(int on)
     if (on && rt_stats.error == 2) R.want_reload = 1;
 }
 
+void rt_set_filter_lowres(int radius)
+{
+    int r = radius < 0 ? -1 : radius > 4 ? 4 : radius;
+    if (r + 1 != R.filter_lowres1) rt_log("rt: filter_lowres = %d", r);
+    R.filter_lowres1 = r + 1;
+}
+
 void rt_set_soft(int samples, float radius_degrees, int filter_radius)
 {
     R.samples = samples < 1 ? 1 : samples > 64 ? 64 : samples;
@@ -3811,6 +3989,10 @@ GLuint rt_water_reflection(float *info)
     struct cam *c = &R.cams[R.last_cam < MAX_CAMS ? R.last_cam : 0];
     if (!R.enabled || !R.reflect || R.last_cam_frame != R.frame || !c->ok || !c->has_refl || !c->refl) return 0;
     info[0] = 1.0f / (float)c->vw; info[1] = 1.0f / (float)c->vh; info[2] = R.reflect_strength;
+    if (R.refl_hi && c->refl_hi && c->rh_frame == R.frame && R.refl_linear != 2) {   /* film-post refl_hi */
+        info[3] = c->vw ? (float)c->rhw / (float)c->vw : 1.0f;
+        return c->refl_hi;
+    }
     info[3] = c->vw ? (float)c->w / (float)c->vw : 1.0f;     /* reflection size / view size */
     if (c->refl_lin != (R.refl_linear == 2)) {   /* textures: refl_linear = 2: hardware bilinear (run 9) */
         GLint prev = 0;
@@ -3827,6 +4009,7 @@ GLuint rt_water_reflection(float *info)
 GLuint rt_last_reflection(void)
 {
     struct cam *c = &R.cams[R.last_cam < MAX_CAMS ? R.last_cam : 0];
+    if (R.upsample && R.last_cam_frame == R.frame && c->ok && c->hok && c->h_frame == R.frame) return c->hr[c->hcur];
     return R.last_cam_frame == R.frame && c->ok ? c->refl : 0;
 }
 
@@ -3986,9 +4169,40 @@ void rt_set_gpu_profile(int on)
     R.gpu_profile = on != 0;
 }
 
+void rt_set_upsample(int mode)
+{
+    int m = mode < 0 ? 0 : mode > 4 ? 4 : mode;
+    if (m != R.upsample) rt_log("rt: upsample = %d", m);
+    R.upsample = m;
+}
+
+void rt_set_upsample_post(int on)
+{
+    R.upsample_post = on ? 1 : 0;
+}
+
+int rt_upsample_on(void)
+{
+    return R.upsample;
+}
+
+void rt_set_refl_hi(int on)     /* film-post: the sea's reflection at 2x the mask size, sea pixels only */
+{
+    on = on > 0;
+    if (on != R.refl_hi) rt_log("rt: refl_hi = %d", on);
+    R.refl_hi = on;
+}
+
+void rt_set_speck_soft(int on)  /* film-post: soften isolated dark sun texels when the mask is coarse */
+{
+    on = on > 0;
+    if (on != R.speck_soft) rt_log("rt: speck_soft = %d", on);
+    R.speck_soft = on;
+}
+
 void rt_set_refl_linear(int on)
 {
-    R.refl_linear = on >= 2 ? 2 : on > 0 ? 1 : 0;
+    R.refl_linear = on == 2 ? 2 : on > 0 ? 1 : 0;    /* film-post: 3 (cubic, in the shader) keeps the texture nearest */
 }
 
 void rt_set_sun_probe_guard(int on)
@@ -4198,7 +4412,7 @@ void rt_shutdown(void)
         del_bufs(8, b);
     }
     if (del_queries && R.query) del_queries(1, &R.query);
-    if (del_queries && R.pq[0]) del_queries(6, R.pq);
+    if (del_queries && R.pq[0]) del_queries(7, R.pq);
     memset(R.pq, 0, sizeof R.pq); R.pq_pending = 0;
     fx_shutdown();
     for (i = 0; i < MAX_CAMS; i++) {
@@ -4249,6 +4463,10 @@ GLuint rt_post_mask(u32 *mask_w, u32 *mask_h, u32 *view_w, u32 *view_h)
     struct cam *c = &R.cams[R.last_cam < MAX_CAMS ? R.last_cam : 0];
     if (!R.enabled || R.last_cam_frame != R.frame || !c->ok || !c->out) return 0;
     *mask_w = c->w; *mask_h = c->h; *view_w = c->vw; *view_h = c->vh;
+    if (R.upsample && R.upsample_post && c->hok && c->h_frame == R.frame) {    /* film-post upsample: distances per screen pixel */
+        *mask_w = c->vw; *mask_h = c->vh;
+        return c->hm[c->hcur];
+    }
     return c->out;
 }
 

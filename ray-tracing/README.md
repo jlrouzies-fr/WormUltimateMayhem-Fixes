@@ -1036,6 +1036,46 @@ adding a level is: `rt.py level NAME`, copy its `grade: terrain` lines into a ne
 vignette and shoulder: `c *= gain; c += lift * shadows; c = pow(c, 1/gamma); saturation`. Cost:
 a few ALU per pixel; the hash lookup is a few dozen compares per terrain draw.
 
+**`level_looks = 1`** (round 15; default 0 = the above, unchanged; takes over from `grade_levels`
+when on, live) reads `wumrt_levels.ini` instead: a grade for every level (05-32), and three fixes:
+
+- *Recognition by overlap.* Each level lists every terrain texture it draws; the level whose list
+  overlaps the set in view most wins (Dice: 2 x shared / (in view + listed), at least 0.3, kept unless
+  another is 0.08 better). Levels share textures: High Stakes' are a subset of Grave Danger's, and the
+  "most listed textures seen" rule gave it Grave Danger's moonlight grade (run 17's sweep log: All
+  Cooped Up, Leek, Helter Skelter, Earn Your Crust and Schools got Crate Britain's; Alien Juice and
+  Movie Mayhem Crop Circle's; Hook, Nobody Rides and Plaice Holder Apple Core's). The set in view
+  is logged as `looks: terrain set (N, level X): ...`, the choice as `looks: level X (overlap ...)`.
+- *Lighting presets.* The game picks a time of day from a few presets (sun colour in the log's
+  `rt: sun colour` line). `[light NAME]` blocks match one by `sun R G B` and can set `night` (replacing
+  grade_auto's guess and the matte sky's), `sun_gain` / `ambient_gain` (the light the tracer gets) and a
+  grade of their own on top of the level's. The grey-blue overcast preset (sun 0.50 0.61 0.76) is
+  bluish enough that grade_auto took it for a night: moonlight tint, lower saturation, no
+  brightening, and the level grade faded out, which is why overcast levels read grey and flat. Its
+  block says `night 0` and gives a slightly warmer, stronger sun and a little contrast. **Do not reintroduce it:** grade_auto (post.c's level-mood block) still calls a sun a night when it is dim or when its blue exceeds its red by 0.1, and level_looks 0 still uses that guess; any grey-blue *day* preset needs a `[light]` block with `night 0` (the comment above `[light overcast]` in wumrt_levels.ini says why).
+- *keep_blue* (top of the file, 0..1): pixels whose blue is well above their red (the sea, a blue sky)
+  keep their colour from before the level and light grades, so a warm level grade does not turn the
+  light blue sea green. *keep_grey* does the same for near-neutral pixels that are not dark (overcast
+  sky and sea, clouds, stone): run 18 showed a warm level grade turning a grey overcast sky yellow.
+  `contrast C` (levels and presets) is around mid grey with the hue kept.
+
+**`level_looks = 2`** is the same with a stronger look where the light is genuinely overcast (run 18's
+verdict on 1: harmless but too timid). Keys written `2.KEY` count only at 2, after the plain ones; a
+level or preset without them looks as at 1, so night and sunny levels are unchanged. The overcast
+preset's 2.look: a soft warm key (`2.sun_gain 1.3 1.15 0.92`) over a cooler, lower fill
+(`2.ambient_gain 0.85 0.88 0.95`), so forms and contact shadows read; `2.foliage 1.3` (more colour
+where there is some and it is not blue: grass, leaves, wood, not the sea); `2.contrast 1.12`, so rock is
+not one flat grey; `2.grey_tint 0.95 0.985 1.06` (near-neutral pixels that are not dark, the white
+overcast sky and sea, a hint of blue-grey instead of white). High Stakes has its own, only under its
+misty-day sun (`2.sun 0.73 0.77 0.60`); a level's own 2.look replaces the preset's, they never stack.
+In the shader, mode 2 takes its own path, only where a 2.look is active: "grey" also covers bright,
+not strongly coloured haze (run 18's High Stakes haze went yellower), which keeps its hue and gets the
+tint; foliage stays out of bright pixels; contrast pivots on the frame's own mean after exposure (not
+0.18: these frames are dark, and 0.18 made them darker overall) and leaves the greys' brightness alone;
+keep_blue keeps the sea's hue and saturation but takes the grade's brightness, so bluish rock (Plaice
+Holder) still gets contrast. An offline preview of the shader's part on run 18's frames (not the
+tracer's warmer key) is out/r15/grade_m2_preview.png (left 1, right 2).
+
 ## Rounded shapes
 
 `round.c` replaces every sun-lit mesh draw that is not terrain, not alpha-tested and not
@@ -1209,6 +1249,10 @@ Settings:
 fx = 1            # light from effects (0 = off, the default)
 fx_strength = 1   # brightness of the effects' light
 fx_knee = 1000    # powers above this grow only with the log (0 = no knee)
+fx_punch = 5      # the blast flash: a real blast's light x5 for an instant (0 = off)
+fx_punch_time = 0.15  # seconds the flash takes to fade
+fx_cap = 3        # soft ceiling on the effect light one surface point gets (0 = none)
+fx_cap_day = 0.35 # the ceiling's share where the indirect light is already daylight-bright
 fx_flash = 2      # extra brightness when a light appears (x3 at first), gone in ~0.1 s
 fx_decay = 0.35   # seconds a light takes to fade after its sprites are gone
 fx_ember = 0.15   # red glow an explosion leaves behind, share of its peak brightness
@@ -1236,6 +1280,21 @@ pauses the game at once (the explosion stays frozen while paused), points the fr
 the light from 180 units, and saves a screenshot and a draw capture. `fx_slot.sh NAME` runs a
 whole batch: start, wait for a blast, fx off / on / knee / strength shots, cost, stop.
 `fx_hd.sh NAME` does the same at 1920 x 1080 with `scale = 0.5`, then restores 480 x 270.
+
+**Blast flash** (`fx_punch`, track E, 2026-12-04). At the moment a real blast starts (a light of
+power 800 or more, so crate halos and small fires don't count), its light is raised to
+`fx_punch` times its steady value in a warm orange-yellow. It fades over `fx_punch_time` and
+casts the same traced shadows. `fx_cap` (in `wumrt_fx.comp`) is a soft ceiling on the effect
+light one surface point gets. It limits the luminance and scales the colour with it, so a wall
+next to a blast stays warm and textured instead of going white. Uncapped, 5x burnt a hut wall on
+Grave Danger to flat white. `fx_cap_day` exists because the same cap was still too high by day:
+5x with cap 3 turned sunlit grass a flat saturated yellow for about 3 frames on Apple Core.
+Where the pixel's indirect light is daylight-bright, the ceiling drops to `fx_cap_day` of
+`fx_cap`, and in dark scenes it stays full. Judged on aligned off/on bursts of a test flash
+(`out/r15/fx_shots.sh variants NAME`, `fx_pair_sheet.py`): Grave Danger at night +14 luminance
+at onset with texture kept; Apple Core sand by day +7.7, a touch yellower for about 2 frames,
+not flat. A real CPU blast was not caught in motion. Cost: 0.13-0.22 ms GPU per frame, only
+while a flash is alive.
 
 Cost (480x270, `fx_log = 1` logs it every 90 frames):
 
