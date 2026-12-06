@@ -195,12 +195,12 @@ int rt_dump_textures(const char *prefix);
    the same hash). Returns 1 and fills out[0] = height and out[1] = blade density, both
    relative to the settings, if it does. */
 int rt_shell(u32 tex, float *out);   /* 0 = no shells, 1 = grass/moss, 2 = moss on rock tops */
+int rt_surf(u32 tex, float *out);      /* track S: relief and shine of a colour texture (rt_core.c) */
 int rt_tex_see_through(u32 tex);     /* moss: shell_skip_alpha = 2: 1 = the texture has see-through parts */
 void rt_set_moss_rock(float strength);
 void rt_set_decor(float flowers, float mushrooms, float seashells, float vines);   /* moss decor (0 = off) */   /* moss: moss on rock tops (0 = off) */
 /* Characters (wumrt_characters.ini, same hash): what a texture is on the worms. 0 = nothing,
    1 = skin, 2 = skin whose texture also holds the eyes, 3 = an eye. */
-int rt_char_eyeball(u32 tex);       /* a worm's eyeball (wumrt_characters.ini "eyeball") */
 int rt_char_kind(u32 tex);
 /* The centre of the vertices a draw uses, in world space (row-vector model matrix applied).
    Returns 0 if it cannot tell. */

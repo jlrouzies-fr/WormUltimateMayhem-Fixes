@@ -149,6 +149,7 @@ struct prog {
     void *p_rt_shell;                /* terrain programs (vertex and fragment): the shell layer uniform */
     int shell_on;                    /* fragment program: rtShell was left non-zero */
     void *p_rt_relief;               /* lit fragment programs: the parallax relief uniform */
+    void *p_rt_surf, *p_rt_surf2, *p_rt_surf3; /* lit fragment programs: track S relief, cavity, shine, sheen */
     void *p_rt_smoke[6];             /* FFFragmentMainTexCol: lit smoke uniforms (see smoke_draw) */
     int smoke_last;                  /* rtSmoke was left on */
     void *p_sky[6];                  /* FFFragmentMainTex: rtSky, rtSkyR, rtSkyU, rtSkyF, rtSkySun, rtSkySunCol */
@@ -281,6 +282,9 @@ static void setup_program(struct prog *p, const struct cg_record *r)
             p->p_rt_char2 = p_cgGetNamedParameter(h, "rtChar2");
             p->p_rt_char3 = p_cgGetNamedParameter(h, "rtChar3");
             p->p_rt_relief = p_cgGetNamedParameter(h, "rtRelief");
+            p->p_rt_surf = p_cgGetNamedParameter(h, "rtSurf");
+            p->p_rt_surf2 = p_cgGetNamedParameter(h, "rtSurf2");
+            p->p_rt_surf3 = p_cgGetNamedParameter(h, "rtSurf3");
             p->p_rt_wind = p_cgGetNamedParameter(h, "rtWind");
             p->p_rt_smoke[0] = p_cgGetNamedParameter(h, "rtSmoke");
             p->p_rt_smoke[1] = p_cgGetNamedParameter(h, "rtSmokeSun");
@@ -312,8 +316,9 @@ static void setup_program(struct prog *p, const struct cg_record *r)
 /* Hide this program's extra uniforms from the engine's parameter walks. */
 static void add_rt_params(const struct prog *p)
 {
-    void *h[32];
+    void *h[35];
     int i;
+    h[32] = p->p_rt_surf; h[33] = p->p_rt_surf2; h[34] = p->p_rt_surf3;
     h[8] = p->p_rt_char; h[9] = p->p_rt_char2; h[31] = p->p_rt_char3;
     h[0] = p->p_rt_normal; h[1] = p->p_rt_params3; h[2] = p->p_rt_refl; h[3] = p->p_rt_bounce;
     h[4] = p->p_rt_params2; h[5] = p->p_rt_params; h[6] = p->p_rt_mask; h[7] = p->p_rt_shell;
@@ -322,7 +327,7 @@ static void add_rt_params(const struct prog *p)
     h[18] = p->p_rt_smoke[4]; h[19] = p->p_rt_smoke[5];
     for (i = 0; i < 6; i++) h[20 + i] = p->p_sky[i];
     for (i = 0; i < 5; i++) h[26 + i] = p->p_rt_shore[i];
-    for (i = 0; i < 32; i++)
+    for (i = 0; i < 35; i++)
         if (h[i] && n_rt_param_handles < MAX_RT_PARAMS) rt_param_handles[n_rt_param_handles++] = h[i];
 }
 
@@ -1062,8 +1067,6 @@ static int smooth_on = 1;           /* correct the traced light for smooth-shade
    through thin parts and the catchlights in the eyes; 0 = off. */
 static float char_wrap, char_rim, char_trans, char_catch;
 static float skin_term;                 /* skin_terminator: warm band where the skin turns from the sun */
-static float skin_cgi;                  /* skin_cgi: soft waxy film skin (wider warm wrap, warm edge, broad sheen, sky rim) */
-static float eye_glint;                 /* eye_glint: a crisp sun / sky glint on each worm eye (eyeball and pupil) */
 static float hair_sheen;                /* hair_sheen: an anisotropic band of sun and sky on hair (wumrt_characters.ini "hair") */
 static float leaf_glow, leaf_wrap;      /* foliage (kind 4): light through leaves, soft wrap */
 static float sky_style, sky_clouds = 0.5f, sky_sun = 1.0f;   /* matte-painting sky (0 = off), cloud amount, sun disc */
@@ -1329,6 +1332,17 @@ static void capture_sky(struct prog *vp, u32 kind, GLenum mode, u32 first, u32 c
 #include "round.c"
 
 static float relief_depth, relief_shadow = 6.0f;     /* parallax relief: depth scale (0 = off), self-shadow strength */
+/* track S: relief and shine from the colour texture (patch_shaders.py RtSurf). surf_relief and surf_shine
+   scale the per-texture values of the surf lines in wumrt_materials.ini (0 = off, the default);
+   surf_default (0..1) gives unlisted textures relief 1 shine 1 times that; surf_res = log2 texels per
+   repeat the relief is read at (6: 64, the big painted shapes). */
+static float surf_relief, surf_shine, surf_default, surf_res = 6.0f;
+/* surf_cavity: the indirect light follows the height (hollows darker); surf_sheen: the traced indirect
+   light mirrored at grazing angles, on every non-grass lit texture (gloss from its roughness; 0 = off);
+   surf_debug 1: grey = height, red/blue = the relief's change of the sun term; surf_stack 1: the luminance
+   relief also on textures with an installed normal map (default: that map is the only relief); surf_stack 2:
+   no extra bend there, but the height (cavity, shine) from the colour texture instead of the map's alpha. */
+static float surf_cavity, surf_sheen, surf_debug, surf_stack;
 /* edges: sculpted soil lips on terrain cut faces (Landscape.cg RtEdge, rtRelief.zw);
    strength 0 = off (negative = debug view), radius = lip size in world units */
 static float edges_strength, edges_radius = 8.0f;
@@ -1557,7 +1571,7 @@ static void before_draw(u32 kind, GLenum mode, u32 first, u32 count, GLenum ityp
             /* rtChar = (what this draw is on the worms: 0 nothing, 1 skin, 2 skin holding the eyes,
                3 an eye; light wrap; rim light; light through thin parts), rtChar2 = (catchlight
                strength, the world's up direction in eye space = row 1 of the view matrix). */
-            int kind = (char_wrap > 0 || char_rim > 0 || char_trans > 0 || char_catch > 0 || leaf_glow != 0 || leaf_wrap > 0 || hair_sheen > 0 || skin_term > 0 || skin_cgi > 0 || eye_glint > 0)
+            int kind = (char_wrap > 0 || char_rim > 0 || char_trans > 0 || char_catch > 0 || leaf_glow != 0 || leaf_wrap > 0 || hair_sheen > 0 || skin_term > 0)
                        ? rt_char_kind(fp->tex0) : 0;
             /* foliage: (4, wrap, 0, light through the leaf) */
             if (kind == 4)
@@ -1570,9 +1584,7 @@ static void before_draw(u32 kind, GLenum mode, u32 first, u32 count, GLenum ityp
             if ((kind == 1 || kind == 2) && (vp->have & 1)) note_char(&d, vp->model);
             if (tex_probe_on && (vp->have & 7) == 7 && fp->tex0) { probe_draw(&d, vp->model, vp->view, vp->proj, fp->tex0); probe_log(); }
             if (fp->p_rt_char2) real_cgGLSetParameter4f(fp->p_rt_char2, char_catch, vp->view[4], vp->view[5], vp->view[6]);
-            if (fp->p_rt_char3) real_cgGLSetParameter4f(fp->p_rt_char3, kind == 1 || kind == 2 ? skin_term : 0.0f,
-                                                        kind == 1 || kind == 2 ? skin_cgi : 0.0f,
-                                                        eye_glint > 0 && (kind == 3 || (kind == 5 && rt_char_eyeball(fp->tex0))) ? eye_glint : 0.0f, 0.0f);
+            if (fp->p_rt_char3) real_cgGLSetParameter4f(fp->p_rt_char3, kind == 1 || kind == 2 ? skin_term : 0.0f, 0.0f, 0.0f, 0.0f);
         }
         if ((vp->have & 1) && post_wants_worms()) {          /* depth of field: focus on the worm */
             int wk = rt_char_kind(fp->tex0);
@@ -1601,6 +1613,38 @@ static void before_draw(u32 kind, GLenum mode, u32 first, u32 count, GLenum ityp
                    height 0 is, in texture repeats (0.04 as relief.py writes them, times the setting) */
                 if (fp->p_rt_relief)
                     real_cgGLSetParameter4f(fp->p_rt_relief, nm ? 0.04f * relief_depth : 0.0f, relief_shadow, edges_strength, edges_radius);
+            }
+            if (fp->p_rt_surf) {
+                /* track S: rtSurf = (luminance relief, shine, shine exponent, log2 texels per repeat),
+                   rtSurf3 = (cavity, sheen, debug, 1 = height from the normal map's alpha). The shine is soft
+                   satin at most: the roughness label is held to 0.45 or more (exponent 20 to 60), its
+                   strength scaled by (exponent + 8) / 28 so a broad lobe is dimmer than a tight one. Relief,
+                   shine and cavity: listed textures (others times surf_default); sheen: every texture but
+                   grass and moss, gloss from the roughness. One relief per surface: a texture with an
+                   installed normal map (bump on) keeps that map as its relief and takes its height from the
+                   map's alpha, unless surf_stack is set. */
+                float sv[4] = { 0.0f, 0.0f, 20.0f, 6.0f }, s3[4] = { 0.0f, 0.0f, 0.0f, 0.0f }, m[6];
+                int k = surf_relief != 0 || surf_shine != 0 || surf_cavity != 0 || surf_sheen != 0 || surf_debug != 0
+                        ? rt_surf(fp->tex0, m) : 0;
+                sv[3] = surf_res;
+                s3[2] = surf_debug;
+                if (k) {
+                    float sc = k == 1 ? 1.0f : surf_default;
+                    float r = m[2] < 0.45f ? 0.45f : m[2] > 1.0f ? 1.0f : m[2];
+                    float satin = (1.0f - r) / 0.55f;
+                    GLuint nm = bump_strength != 0 ? rt_normal_map(fp->tex0) : 0;
+                    sv[2] = 20.0f + 40.0f * satin * satin;
+                    if (sc > 0) {
+                        sv[0] = nm && surf_stack != 1 ? 0.0f : surf_relief * m[0] * sc;
+                        sv[1] = 0.12f * surf_shine * m[1] * sc * (sv[2] + 8.0f) / 28.0f;
+                        s3[0] = surf_cavity * m[3] * sc;
+                    }
+                    s3[1] = m[5] != 0 ? 0.0f : 0.75f * surf_sheen * m[4] * (0.5f + 0.5f * satin);
+                    s3[3] = nm && sv[0] == 0 && surf_stack != 2 ? 1.0f : 0.0f;
+                }
+                real_cgGLSetParameter4f(fp->p_rt_surf, sv[0], sv[1], sv[2], sv[3]);
+                if (fp->p_rt_surf2) real_cgGLSetParameter4f(fp->p_rt_surf2, vp->view[4], vp->view[5], vp->view[6], 0.0f);
+                if (fp->p_rt_surf3) real_cgGLSetParameter4f(fp->p_rt_surf3, s3[0], s3[1], s3[2], s3[3]);
             }
             if (fp->p_rt_shore[1] && fp->p_rt_shore[4]) {
                 /* Shore (water stream): planes that give, from the eye-space position the shader
@@ -2195,7 +2239,6 @@ static void read_settings(void)
     float cl_strength = 0, cl_scale = 160.0f, cl_speed = 6.0f;      /* moss: cloud shadows */
     int hold = 0;                                                   /* hold_drift */
     float sterm = 0;                                                /* skin_terminator */
-    float scgi = 0, eglint = 0;                                     /* skin_cgi, eye_glint */
     int gfix = 0;                                                   /* glasses_fix */
     int probe = 0; float probe_x = 0.5f, probe_y = 0.5f;            /* tex_probe */
     float hsheen = 0;                                               /* hair_sheen */
@@ -2215,6 +2258,7 @@ static void read_settings(void)
     float lf_glow = 0, lf_wrap = 0, lf_depth = 40.0f;
     float sy_style = 0, sy_clouds = 0.5f, sy_sun = 1.0f;
     float rl_depth = 0.0f, rl_shadow = 6.0f;
+    float sf[8] = { 0.0f, 0.0f, 0.0f, 6.0f, 0.0f, 0.0f, 0.0f, 0.0f };                                             /* track S surf_* */
     int tex_compress = 0, tex_max = 0;
     int on = 1, samples = 8, filter = 2, sky = 0, sandbox = 0;
     if (!f) return;
@@ -2231,8 +2275,6 @@ static void read_settings(void)
         if (sscanf(line, " %31[A-Za-z_] = %f", name, &v) != 2) continue;
         if (!strcmp(name, "hold_drift")) hold = v != 0;     /* (post.c reads it too) */
         if (!strcmp(name, "skin_terminator")) { sterm = v < 0 ? 0 : v > 3 ? 3 : v; continue; }
-        if (!strcmp(name, "skin_cgi")) { scgi = v < 0 ? 0 : v > 2 ? 2 : v; continue; }
-        if (!strcmp(name, "eye_glint")) { eglint = v < 0 ? 0 : v > 2 ? 2 : v; continue; }
         if (!strcmp(name, "glasses_fix")) { gfix = v != 0; continue; }
         if (!strcmp(name, "tex_probe")) { probe = v != 0; continue; }
         if (!strcmp(name, "tex_probe_x")) { probe_x = v; continue; }
@@ -2343,6 +2385,14 @@ static void read_settings(void)
         else if (!strcmp(name, "sky_sun")) sy_sun = v;
         else if (!strcmp(name, "relief")) rl_depth = v;
         else if (!strcmp(name, "relief_shadow")) rl_shadow = v;
+        else if (!strcmp(name, "surf_relief")) sf[0] = v;
+        else if (!strcmp(name, "surf_shine")) sf[1] = v;
+        else if (!strcmp(name, "surf_default")) sf[2] = v;
+        else if (!strcmp(name, "surf_res")) sf[3] = v;
+        else if (!strcmp(name, "surf_cavity")) sf[4] = v;
+        else if (!strcmp(name, "surf_sheen")) sf[5] = v;
+        else if (!strcmp(name, "surf_debug")) sf[6] = v;
+        else if (!strcmp(name, "surf_stack")) sf[7] = v;
         else if (!strncmp(name, "smoke", 5)) smoke_setting(name, v);
         else if (!strcmp(name, "tex_compress")) tex_compress = (int)v;
         else if (!strcmp(name, "tex_max")) tex_max = (int)v;
@@ -2385,7 +2435,6 @@ static void read_settings(void)
     hold_drift = hold;
     life_setting("life_hold", (float)hold);   /* the life clock holds with it (textures r15) */
     skin_term = sterm;
-    skin_cgi = scgi; eye_glint = eglint;
     rt_set_glasses_fix(gfix);
     tex_probe_on = probe; tex_probe_x = probe_x; tex_probe_y = probe_y;
     hair_sheen = hsheen;
@@ -2417,6 +2466,9 @@ static void read_settings(void)
     scatter_on = scatter;
     relief_depth = rl_depth;
     relief_shadow = rl_shadow;
+    surf_relief = sf[0]; surf_shine = sf[1]; surf_default = sf[2] < 0 ? 0 : sf[2] > 1 ? 1 : sf[2];
+    surf_res = sf[3] >= 2 && sf[3] <= 10 ? sf[3] : 6.0f;
+    surf_cavity = sf[4]; surf_sheen = sf[5]; surf_debug = sf[6]; surf_stack = sf[7];
     rt_set_scatter(scatter, sc_density, sc_size);
     rt_set_decor(dc_flowers, dc_mushrooms, dc_shells, dc_vines);
     decor_on = dc_flowers > 0 || dc_mushrooms > 0 || dc_shells > 0 || dc_vines > 0;

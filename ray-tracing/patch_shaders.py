@@ -620,23 +620,6 @@ CHAR_HELPER = """
 // holds the eyes (their near-white texels), 3 = an eye; light wrap; rim light; light through
 // thin parts), strengths 0 = off. rtChar2 = (catchlight strength, the world's up direction in
 // eye space). The tracer's sun visibility on skin turned away from the sun is the far side's.
-// eye_glint: a small crisp glint on a worm's eye (eyeball and pupil meshes): the sun mirrored where
-// it is lit, and a soft-box catchlight a little above the camera (the open sky as a photographer's
-// window), placed by the eye's own shape, not guessed from its texture. The worms' eyes are only
-// gently domed (n.h towards a light 30 degrees above the view stays under 0.95), so the soft box
-// sits about 20 degrees above the view: the glint lands on the upper inner part of each eye.
-// n, v, l, up in eye space.
-float3 RtEyeGlint( float3 n, float3 v, float3 l, float3 up, float rtSun, float sky, float3 dif, float3 amb )
-{
-	float3 hS = normalize( l + v );
-	float gS = smoothstep( 0.986f, 0.995f, dot( n, hS ) ) * rtSun * saturate( dot( n, l ) * 4 );
-	float3 k = normalize( up * 0.35f + v );
-	float3 hK = normalize( k + v );
-	float gK = smoothstep( 0.9935f, 0.9975f, dot( n, hK ) ) * sky;
-	float3 skyCol = amb * 1.3f + dot( amb, float3( 0.3f, 0.59f, 0.11f ) ) * 0.7f + 0.08f;	// sky-tinted but mostly white
-	return dif * ( gS * 1.4f ) + skyCol * gK;
-}
-
 void RtSkin( float4 rtChar, float4 rtChar2, float4 rtChar3, sampler2D rtMask, sampler2D rtRefl, float4 rtParams, float4 rtParams2,
 			 float4 wpos, float eyeDist, float3 inNormal, float3 inCamera, float3 inLight, float3 lightDiffuseCol,
 			 float3 lightAmbientCol, float rtSun, float3 texCol, float2 hairUv, inout float3 baseCol, inout float3 additiveCol )
@@ -707,8 +690,6 @@ void RtSkin( float4 rtChar, float4 rtChar2, float4 rtChar3, sampler2D rtMask, sa
 		float rimA = pow( 1 - saturate( dot( n, v ) ), 3 ) * sky * ( 0.6f + 0.4f * saturate( dot( n, up ) + 0.5f ) );
 		float3 rimColA = lerp( lightAmbientCol * 1.2f, lightDiffuseCol * rtSun, behind );
 		baseCol += rimColA * ( rimA * rtChar.z );
-		if ( rtChar3.z > 0 )
-			additiveCol += RtEyeGlint( n, v, l, up, rtSun, sky, lightDiffuseCol, lightAmbientCol ) * rtChar3.z;
 		float3 hA = normalize( l + v );
 		additiveCol += lightDiffuseCol * ( pow( saturate( dot( n, hA ) ), 12 ) * rtSun * 0.25f * rtChar.z );
 		if ( rtChar.x > 5.5f && rtChar.w > 0 )
@@ -766,19 +747,7 @@ void RtSkin( float4 rtChar, float4 rtChar2, float4 rtChar3, sampler2D rtMask, sa
 		float3 warmed = dot( baseCol, LUM ) * warmHue / dot( warmHue, LUM );
 		baseCol = lerp( baseCol, warmed, saturate( w ) * 0.8f * shade );
 		float wrapped = saturate( ( ndl + w ) / ( 1 + w ) );
-		float skc = rtChar3.y;
-		if ( skc > 0 )
-		{
-			// skin_cgi: the light wraps past the shadow edge per colour channel instead (red
-			// furthest, blue least), so the terminator turns warm on its own; one scalar give-back
-			// (0.93) keeps the lit side's hue and the worm no brighter overall; one wrap only
-			const float3 wc = float3( 0.55f, 0.28f, 0.14f );
-			float3 dc = saturate( ( ndl + wc ) / ( 1 + wc ) ) * 0.93f;
-			float3 dw = lerp( saturate( ndl ).xxx, dc, saturate( skc ) );
-			baseCol = max( baseCol + lightDiffuseCol * ( ( dw - saturate( ndl ) ) * rtSun ), 0 );
-		}
-		else
-			baseCol += lightDiffuseCol * warm * ( max( wrapped - saturate( ndl ), 0 ) * rtSun );
+		baseCol += lightDiffuseCol * warm * ( max( wrapped - saturate( ndl ), 0 ) * rtSun );
 		if ( rtChar3.x > 0 )
 		{
 			// skin_terminator (rtChar3.x): where the skin turns away from the sun it goes a
@@ -788,20 +757,9 @@ void RtSkin( float4 rtChar, float4 rtChar2, float4 rtChar3, sampler2D rtMask, sa
 			baseCol += lightDiffuseCol * float3( 0.5f, 0.12f, 0.05f ) * ( term * rtSun * rtChar3.x );
 		}
 		baseCol += lightDiffuseCol * warm * ( trans * saturate( -ndl * 3 ) * ( 0.4f + 0.6f * behind ) * rtChar.w );
-		float rim = pow( 1 - saturate( dot( n, v ) ), skc > 0 ? 4 : 3 ) * sky * ( 0.6f + 0.4f * saturate( dot( n, up ) + 0.5f ) );
+		float rim = pow( 1 - saturate( dot( n, v ) ), 3 ) * sky * ( 0.6f + 0.4f * saturate( dot( n, up ) + 0.5f ) );
 		float3 rimCol = lerp( lightAmbientCol * 1.3f, lightDiffuseCol * float3( 1.2f, 0.95f, 0.75f ) * rtSun, behind );
 		baseCol += rimCol * ( rim * rtChar.z );
-		if ( skc > 0 )
-		{
-			// skin_cgi highlight: two lobes as on film skin, a broad one (waxy) and a tighter one at
-			// a third of the weight (moist), both with Schlick Fresnel (F0 0.04) and a rough
-			// normalisation (e + 8) / 25, light-coloured (the sun only: in shade nothing changes)
-			float3 hC = normalize( l + v );
-			float nh = saturate( dot( n, hC ) );
-			float F = 0.04f + 0.96f * pow( 1 - saturate( dot( v, hC ) ), 5 );
-			float sp = min( ( pow( nh, 10 ) * 0.72f + pow( nh, 50 ) * ( 2.32f / 3 ) ) * F * saturate( ndl * 3 ) * rtSun, 0.6f );
-			additiveCol += lightDiffuseCol * ( sp * 2.0f * skc );
-		}
 	}
 	if ( rtChar.x > 2.5f && rtChar2.x > 0 )
 	{
@@ -810,8 +768,6 @@ void RtSkin( float4 rtChar, float4 rtChar2, float4 rtChar3, sampler2D rtMask, sa
 		float glint = saturate( ( min( texCol.r, min( texCol.g, texCol.b ) ) - 0.6f ) / 0.2f );
 		additiveCol += float3( 1, 1, 1 ) * ( glint * rtChar2.x * ( 0.6f + 0.4f * sky ) );
 	}
-	if ( rtChar.x > 2.5f && rtChar3.z > 0 )
-		additiveCol += RtEyeGlint( n, v, l, up, rtSun, sky, lightDiffuseCol, lightAmbientCol ) * rtChar3.z;
 }
 """
 CHAR_UNIFORMS = "\t\t\t\t\t\tuniform float4 rtChar,\n\t\t\t\t\t\tuniform float4 rtChar2,\n\t\t\t\t\t\tuniform float4 rtChar3,\n"
@@ -1530,6 +1486,186 @@ rep("\t\toutCol.rgb *= light * rtSmoke.y;\n\t}\n}",
     "\t\toutCol.rgb = RtSky( outCol.rgb, tex2Dbias( texture0, float4( inTexCoord0, 0, 2.5f ) ).rgb * inCol.rgb, inWPos,\n"
     "\t\t\t\t\t\t\trtSky, rtSkyR, rtSkyU, rtSkyF, rtSkySun, rtSkySunCol );\n"
     "}")
+p.write_text(s, encoding="latin1", newline="")
+
+# ---- track S (round 16): surface relief, cavity, shine and sheen (surf_* in wumrt.ini; all 0 = off) ----
+# One relief per surface. Where an installed normal map exists (bump > 0) its normal is the relief and
+# its alpha (relief.py heights) the height; elsewhere the colour texture's brightness is the height, read
+# at a coarse level (about 2^rtSurf.w texels per repeat: the big painted shapes, never per-texel grain)
+# and its contrast-normalised slope bends the normal (at most about 35 degrees). From the height:
+# - cavity: the traced indirect light is scaled by the height above the local mean (hollows darker in
+#   shade, filled in sun; never the sun term);
+# - shine: a soft sun lobe, width from the roughness label (satin at most), energy-normalised.
+# Independent of the texture: sheen, the traced indirect light mirrored at grazing angles (Fresnel),
+# only where the mirrored direction looks at the sky. It uses the traced light, so shade and night stay
+# dark. The height-based terms fade out where a coarse texel covers fewer than 3 pixels.
+# rtSurf  = (luminance relief strength (< 0: dark is high; 0 = none), shine strength, shine exponent, log2 texels per repeat)
+# rtSurf2 = (the world's up direction in eye space, 0)
+# rtSurf3 = (cavity strength, sheen strength, debug view (1: grey = height, red/blue = sun term up/down), 1 = height from rtNormal's alpha)
+SURF_HELPER = """
+// --- track S: relief, cavity, shine and sheen (wumrt) ---
+float RtSurfH( sampler2D tex, float2 uv, float d, float alpha )
+{
+	float4 c = tex2D( tex, uv, float2( d, 0 ), float2( 0, d ) );
+	return alpha > 0.5f ? c.a : dot( c.rgb, float3( 0.3f, 0.55f, 0.15f ) );
+}
+
+// nb: the normal so far (normal-mapped or not), flat: the mesh normal, pos: point -> eye.
+// hi: 0..1, the coarse height above the local mean (0.5 = level); fade: 0..1, how much shows.
+float3 RtSurf( sampler2D tex, sampler2D nrm, float2 uv, float3 nb, float3 flat, float3 pos, float4 rtSurf, float4 rtSurf3, out float hi, out float fade )
+{
+	hi = 0.5f;
+	fade = 0;
+	if ( rtSurf.x == 0 && rtSurf.y == 0 && rtSurf3.x == 0 && rtSurf3.z == 0 )
+		return nb;
+	float d = exp2( -rtSurf.w );					// one coarse texel, in texture repeats
+	float2 du1 = ddx( uv );
+	float2 du2 = ddy( uv );
+	float px = d / max( max( length( du1 ), length( du2 ) ), 1e-8f );	// pixels per coarse texel
+	fade = saturate( ( px - 1.5f ) / 1.5f );
+	// the surface's u and v gradients (RtBump's frame; pos runs towards the eye, so the frame
+	// comes out negated, which is the sign n - grad(height) needs)
+	float3 n = normalize( flat );
+	float3 dp1 = ddx( pos );
+	float3 dp2 = ddy( pos );
+	float3 dp2perp = cross( dp2, n );
+	float3 dp1perp = cross( n, dp1 );
+	float3 T = dp2perp * du1.x + dp1perp * du2.x;
+	float3 B = dp2perp * du1.y + dp1perp * du2.y;
+	// a stretched mapping turns one coarse texel into a long ramp (bands): full relief up to
+	// about 1.8:1, none from 3:1 (st is the squared ratio)
+	float st = min( dot( T, T ), dot( B, B ) ) / max( max( dot( T, T ), dot( B, B ) ), 1e-20f );
+	fade *= saturate( ( st - 0.1f ) / 0.2f );
+	if ( fade <= 0 )
+		return nb;
+	float hx0, hx1, hy0, hy1, hm;
+	if ( rtSurf3.w > 0.5f )
+	{
+		hx0 = RtSurfH( nrm, uv - float2( d, 0 ), d, 1 );
+		hx1 = RtSurfH( nrm, uv + float2( d, 0 ), d, 1 );
+		hy0 = RtSurfH( nrm, uv - float2( 0, d ), d, 1 );
+		hy1 = RtSurfH( nrm, uv + float2( 0, d ), d, 1 );
+		hm = RtSurfH( nrm, uv, 4 * d, 1 );
+	}
+	else
+	{
+		hx0 = RtSurfH( tex, uv - float2( d, 0 ), d, 0 );
+		hx1 = RtSurfH( tex, uv + float2( d, 0 ), d, 0 );
+		hy0 = RtSurfH( tex, uv - float2( 0, d ), d, 0 );
+		hy1 = RtSurfH( tex, uv + float2( 0, d ), d, 0 );
+		hm = RtSurfH( tex, uv, 4 * d, 0 );			// the local mean, two levels coarser
+	}
+	float sg = rtSurf3.w > 0.5f ? 1 : sign( rtSurf.x + 1e-6f );
+	float mean4 = ( hx0 + hx1 + hy0 + hy1 ) * 0.25f;
+	float c = 0.25f * ( abs( hx0 - hm ) + abs( hx1 - hm ) + abs( hy0 - hm ) + abs( hy1 - hm ) ) + 0.03f;
+	hi = lerp( 0.5f, saturate( 0.5f + 0.5f * sg * ( mean4 - hm ) / c ), fade );
+	if ( rtSurf.x == 0 )
+		return nb;
+	float2 sl = float2( hx1 - hx0, hy1 - hy0 ) / c;			// about -2..2
+	float k = 0.35f * abs( rtSurf.x );
+	float2 tilt = sl * ( k * rsqrt( 1 + k * k * dot( sl, sl ) ) );	// never past about 35..45 degrees
+	float scale = rsqrt( max( dot( T, T ), dot( B, B ) ) + 1e-20f );
+	return normalize( nb + ( T * tilt.x + B * tilt.y ) * ( scale * sg * fade ) );
+}
+
+// The traced indirect light for the bent normal (hemisphere rule) and the cavity term.
+// sun: the traced sun times the facing, 0..1. In skylight real relief is far gentler than in sun,
+// so shaded faces barely move (no soft bands from blurred texture brightness).
+float RtSurfAmb( float3 bent, float3 before, float hi, float sun, float4 rtSurf2, float4 rtSurf3 )
+{
+	float h = clamp( ( 1 + dot( bent, rtSurf2.xyz ) ) / max( 1 + dot( before, rtSurf2.xyz ), 0.3f ), 0.9f, 1.1f );
+	h = lerp( 1, h, 0.3f + 0.7f * saturate( sun ) );
+	return h * clamp( lerp( 1, 0.55f + 0.9f * hi, rtSurf3.x ), 0.6f, 1.2f );
+}
+
+// Soft sun lobe; raised parts shine more, hollows less (only where the height shows).
+float RtSurfShine( float3 n, float3 pos, float3 lightVector, float hi, float fade, float4 rtSurf )
+{
+	if ( rtSurf.y <= 0 )
+		return 0;
+	float3 l = normalize( -lightVector );
+	float3 h = normalize( l + normalize( pos ) );
+	float m = lerp( 1, 0.3f + 1.4f * hi, fade );
+	return rtSurf.y * m * pow( saturate( dot( n, h ) ), rtSurf.z ) * saturate( dot( n, l ) * 4 );
+}
+
+// Sheen of the traced indirect light: what a slightly glossy surface mirrors of the sky at grazing
+// angles. amb is the traced indirect light at this point, so hollows, shade and night stay dark by
+// themselves. A mirrored direction that looks into the ground gets none. Not times the texture colour.
+float3 RtSurfSheen( float3 n, float3 pos, float3 amb, float hi, float fade, float4 rtSurf2, float4 rtSurf3 )
+{
+	if ( rtSurf3.y <= 0 )
+		return float3( 0, 0, 0 );
+	float3 v = normalize( pos );
+	float f = min( 1 - saturate( dot( n, v ) ), 0.8f );   // capped: no pale rim on silhouettes
+	float fres = 0.04f + 0.96f * f * f * f;
+	float3 r = 2 * dot( n, v ) * n - v;
+	float sky = saturate( 0.5f + dot( r, rtSurf2.xyz ) );
+	float m = lerp( 1, 0.4f + 1.2f * hi, fade );
+	float up = saturate( dot( n, rtSurf2.xyz ) );
+	m *= 1 - 0.6f * up * up;   // flat ground seen at a grazing angle would read wet: keep the sheen on slopes and faces
+	return amb * ( 2.5f * rtSurf3.y * fres * sky * m );
+}
+
+// Debug view (rtSurf3.z > 0.5): grey = the height, red = the relief raised the sun term, blue = lowered it.
+float3 RtSurfDebug( float3 nNew, float3 nOld, float3 lightVector, float hi )
+{
+	float3 l = normalize( -lightVector );
+	float dl = saturate( dot( nNew, l ) ) - saturate( dot( nOld, l ) );
+	return float3( hi, hi, hi ) * 0.7f + float3( max( dl, 0 ), 0, max( -dl, 0 ) ) * 4;
+}
+"""
+SURF_UNIFORMS = "\t\t\t\t\t\tuniform float4 rtSurf,\n\t\t\t\t\t\tuniform float4 rtSurf2,\n\t\t\t\t\t\tuniform float4 rtSurf3,\n"
+p = cg / "FixedFunction.cg"
+s = p.read_text(encoding="latin1")
+rep("\nvoid CalculateLighting(", SURF_HELPER + "\nvoid CalculateLighting(")
+rep("\t\t\t\t\t\tuniform float4 rtRelief,\n", "\t\t\t\t\t\tuniform float4 rtRelief,\n" + SURF_UNIFORMS, count=4)
+rep("\trtAmbient *= RtHemi( rtN, inNormal, rtParams3 );\n",
+    "\trtAmbient *= RtHemi( rtN, inNormal, rtParams3 );\n"
+    "\tfloat rtSurfHi, rtSurfFade;\n"
+    "\tfloat3 rtNs = RtSurf( texture0, rtNormal, rtUv, rtN, inNormal, inPos, rtSurf, rtSurf3, rtSurfHi, rtSurfFade );\n"
+    "\trtAmbient *= RtSurfAmb( rtNs, rtN, rtSurfHi, rtSun * saturate( 4 * dot( rtN, normalize( -inLightVector ) ) ), rtSurf2, rtSurf3 );\n"
+    "\tfloat3 rtNPre = rtN;\n"
+    "\trtN = rtNs;\n", count=2)
+SURF_SHINE_FF = ("\tadditiveCol += lightDiffuseCol * ( rtSun * RtSurfShine( rtN, inPos, inLightVector, rtSurfHi, rtSurfFade, rtSurf ) )\n"
+                 "\t\t\t+ RtSurfSheen( rtN, inPos, rtAmbient, rtSurfHi, rtSurfFade, rtSurf2, rtSurf3 );\n"
+                 "\tif ( rtSurf3.z > 0.5f )\n\t{\n\t\tbaseCol = float3( 0, 0, 0 );\n"
+                 "\t\tadditiveCol = rtSurf3.z > 1.5f ? RtSurfDebug( rtNPre, normalize( inNormal ), inLightVector, rtSurfHi )\n"
+                 "\t\t\t: RtSurfDebug( rtN, rtNPre, inLightVector, rtSurfHi );\n\t}\n")
+rep("\tfloat4 texCol = tex2D( texture0, rtUv, ddx( inTexCoord0 ), ddy( inTexCoord0 ) );\n",
+    SURF_SHINE_FF + "\tfloat4 texCol = tex2D( texture0, rtUv, ddx( inTexCoord0 ), ddy( inTexCoord0 ) );\n")
+rep("\toutCol = float4( saturate( baseCol * inCol.rgb * tex2D( texture0, rtUv,",
+    SURF_SHINE_FF + "\toutCol = float4( saturate( baseCol * inCol.rgb * tex2D( texture0, rtUv,")
+p.write_text(s, encoding="latin1", newline="")
+
+p = cg / "Landscape.cg"
+s = p.read_text(encoding="latin1")
+rep("\n// If we're in shadow, return zero, otherwise return 1\n", SURF_HELPER + "\n// If we're in shadow, return zero, otherwise return 1\n")
+rep("\t\t\t\t\t\tuniform float4 rtRelief,\n", "\t\t\t\t\t\tuniform float4 rtRelief,\n" + SURF_UNIFORMS, count=2)
+rep("rtParams3, rtRelief, rtShell,", "rtParams3, rtRelief, rtSurf, rtSurf2, rtSurf3, rtShell,")
+# decor items (inTexCoord0.w > 0.5) keep their own look; shell layers (grass blades, rtShell.y > 0)
+# get no sheen (wumrt.c also sends none for grass and moss textures)
+rep("\trtAmbient *= RtHemi( n, inNormal, rtParams3 );\n",
+    "\trtAmbient *= RtHemi( n, inNormal, rtParams3 );\n"
+    "\tfloat4 rtSurfU = inTexCoord0.w > 0.5f ? float4( 0, 0, 0, 6 ) : rtSurf;\n"
+    "\tfloat4 rtSurfU3 = inTexCoord0.w > 0.5f || rtShell.y > 0 ? float4( 0, 0, rtSurf3.z, rtSurf3.w ) : rtSurf3;\n"
+    "\tfloat rtSurfHi, rtSurfFade;\n"
+    "\tfloat3 rtNs = RtSurf( texture0, rtNormal, rtUv, n, inNormal, inPos, rtSurfU, rtSurfU3, rtSurfHi, rtSurfFade );\n"
+    "\trtAmbient *= RtSurfAmb( rtNs, n, rtSurfHi, rtSun * saturate( 4 * dot( n, normalize( -inLightVector ) ) ), rtSurf2, rtSurfU3 );\n"
+    "\tfloat3 rtNPre = n;\n"
+    "\tn = rtNs;\n")
+# the game's own terrain highlight (power 20) stays on the normal before the relief: on the bent one it
+# made hot glints along every ridge (glossy, wet-looking rock); the varying shine is RtSurfShine's
+rep("\t\t\tspecular = fShadowScale * pow( saturate( dot( n, halfVector ) ), specularPower );\n",
+    "\t\t\tspecular = fShadowScale * pow( saturate( dot( rtNPre, halfVector ) ), specularPower );\n")
+rep("\tadditiveCol = globalSpecular * materialSpecularCol * specular + rtSpec;\n",
+    "\tadditiveCol = globalSpecular * materialSpecularCol * specular + rtSpec;\n"
+    "\tif ( inTexCoord0.w <= 0.5f )\n"
+    "\t\tadditiveCol += globalDiffuse * ( fShadowScale * RtSurfShine( n, inPos, inLightVector, rtSurfHi, rtSurfFade, rtSurfU ) )\n"
+    "\t\t\t+ RtSurfSheen( n, inPos, rtAmbient, rtSurfHi, rtSurfFade, rtSurf2, rtSurfU3 );\n"
+    "\tif ( rtSurf3.z > 0.5f )\n\t{\n\t\tbaseCol = float3( 0, 0, 0 );\n"
+    "\t\tadditiveCol = rtSurf3.z > 1.5f ? RtSurfDebug( rtNPre, normalize( inNormal ), inLightVector, rtSurfHi )\n"
+    "\t\t\t: RtSurfDebug( n, rtNPre, inLightVector, rtSurfHi );\n\t}\n")
 p.write_text(s, encoding="latin1", newline="")
 
 # ---- HDR for the film post-processing (post.c, hdr = 1 in wumrt.ini) ----

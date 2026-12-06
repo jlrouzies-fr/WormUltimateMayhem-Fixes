@@ -219,8 +219,6 @@ rim_light = 1   # worms: soft rim of sky or back light along their outline (0 = 
 catchlights = 1 # worms: the glint painted in their pupils shown at full brightness (0 = off, the default)
 glasses_fix = 0 # worms' glasses and eye whites (wumrt_characters.ini "glasses", listed as mirror glass / glossy plastic): 1 = an accessory with a soft varnish, so the face behind them stops mirroring the sky (0 = off, the default)
 skin_terminator = 0  # worms' skin: a broad warm-red band where it turns away from the sun, as film skin does (0 = off, the default; 1 = normal, up to 3)
-skin_cgi = 0    # worms' skin as in the CGI trailer: light wraps a little further and warms at the shadow edge, a broad soft sheen of sun and sky, a gentle sky rim (0 = off, the default; 1 = normal, up to 2)
-eye_glint = 0   # a small crisp glint of the sun and the sky on each worm eye, placed by the eye's round mesh (eyeball and pupil) (0 = off, the default; 1 = normal, up to 2)
 hair_sheen = 0  # worms' hair (wumrt_characters.ini "hair"): a broad anisotropic band of sun and sky and a stronger rim, so an afro reads as hair (0 = off, the default; 1 = normal, up to 3)
 contact_shadow = 2   # worms: soft dark patch where they touch the ground (0 = off, the default; 2 judged good; < 0 = debug view)
 contact_reach = 20   # how close, in world units
@@ -882,6 +880,48 @@ stay RGBA8 with `tex_compress = 1`; DXT5 with `tex_compress = 2` or packed `.wtc
 alpha has 8 levels per 4x4 block, so heights can look slightly stepped: keep `tex_compress` at
 1 if that shows. A packed `_n.wtc` older than its `_n.wtx` is ignored, so new heights from
 `relief.py` are used until the textures are packed again.
+
+## Relief and shine from the colour texture (round 16, track S; OFF)
+
+Terrain, rock and wood catch light across their surface using nothing but the colour texture
+the game draws with: no normal map, no new texture file. `RtSurf` (patch_shaders.py, in the
+object and terrain shaders) reads the colour texture at a coarse level, about 2^`surf_res`
+texels per repeat (6: 64), so the result follows the big painted shapes (planks, stone blocks,
+cracks) and never per-texel grain, and takes its brightness as a height. Four reads one coarse
+texel apart give the slope, which bends the shading normal (on top of the normal map, if there
+is one) for the sun and, through the hemisphere rule (held to 0.88..1.12), for the traced
+indirect light. A fifth read two levels coarser gives the local mean; the height above it
+scales `RtSurfShine`, a soft sun highlight whose width comes from the roughness in
+wumrt_materials.ini (held to 0.45 or more: exponent 20 to 60, satin at most). The game's own
+terrain highlight stays on the unbent normal (on the bent one it put hot glints on every
+ridge). The relief fades out where a coarse texel covers fewer than 3 pixels, so distant
+surfaces do not sparkle. Cost: 5 texture reads and some arithmetic per lit pixel of a listed
+texture, nothing for the rest; not measurable at 480x270.
+
+Second pass (v2, all still OFF). One relief per surface: on a texture with an installed normal
+map the luminance bend is skipped and the height for the shine, cavity and sheen comes from the
+map's alpha (`surf_stack` 1: stack both; 2: luminance height even with a map). `RtSurfAmb` adds a
+cavity term on the indirect light only: `lerp(1, 0.55 + 0.9*height, cavity)`, held to 0.6..1.2.
+`RtSurfSheen` adds a grazing sky sheen: Schlick Fresnel `0.04 + 0.96 f^3` with `f = min(1 - n.v,
+0.8)` (the cap keeps silhouettes from a pale rim), times the traced indirect light, times how
+much the mirror direction looks at the sky, times `1 - 0.6 (n.up)^2` (flat ground seen at a
+grazing angle would read wet). Its strength per draw is `0.75 * surf_sheen * SHEEN * (0.5 + 0.5
+satin)`, satin from the roughness; never on grass or moss textures, landscape decor or grass
+shell layers. At `surf_sheen = 1` on This Game Does Dragon (day) land gains +4.5% on average,
++13..15% at the 95th percentile (the grazing cliff faces); pan blinks +6..10%. `surf_debug` 1
+shows the height in grey and the relief's sun-term change in red (raised) / blue (lowered); 2
+shows the installed normal map's change the same way, for checking the sign.
+
+Settings (wumrt.ini): `surf_relief`, `surf_shine`, `surf_cavity`, `surf_sheen` scale everything
+(0 = off, the default); `surf_default` (0..1) gives unlisted textures relief, shine and cavity
+1 times that (0: only listed textures; the sheen covers unlisted textures regardless); `surf_res`;
+`surf_stack`; `surf_debug`. Per texture, in wumrt_materials.ini: `surf HASH RELIEF SHINE [CAVITY
+[SHEEN]]` (RELIEF < 0: the dark parts are the high ones; 0 0 = none). Never on the worms and
+their kit (wumrt_characters.ini), see-through cards (over 1% of texels below alpha 0.5) or
+glowing textures; the sky, sea and UI use other shaders. Round 16 lists the top textures by
+screen share on Shiver Me Timbers (day and night), This Game Does Dragon and Grave Danger
+(specmap.py). Sheets: `out/s/spanel.py`, pairs: `out/s/spair.py`, pan blinks: `out/s/span.py`
+(`SPAN_KEYS` picks the keys), texture sheets: `out/s/texsheet.py`.
 
 ## Smooth normals
 

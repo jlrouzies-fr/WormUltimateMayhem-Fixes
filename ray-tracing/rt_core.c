@@ -626,7 +626,6 @@ static struct { GLuint array; u32 used, nfree; unsigned short free_list[MAX_LAYE
 static struct layer_mat {
     float rough, refl, metal, emis[3]; u32 hash; int from_file, logged;
     float coat;                     /* clear coat (wumrt_materials.ini 6th column, 0..1): toy plastic, car paint */
-    int eyeball;                    /* a worm's eyeball (wumrt_characters.ini "eyeball"): as glasses, plus eye_glint */
     float shell_h, shell_d;         /* grass or moss: relative height and blade density (0 = no shells) */
     int terrain_logged;
     float cutout;                   /* moss: share of see-through texels (alpha < 0.5), from the 128-px copy */
@@ -635,6 +634,8 @@ static struct layer_mat {
     float scat_d;                   /* rock or sand: how many stones, relative to the setting */
     u32 chr;                        /* on the characters (wumrt_characters.ini): 1 skin, 2 skin with the eyes, 3 eye */
     u32 look;                       /* B4 mat_look (wumrt_looks.ini): 1 wood along u, 2 wood along v, 3 metal, 4 stone */
+    int s_listed;                   /* track S: a surf line in wumrt_materials.ini lists it */
+    float s_relief, s_shine, s_cav, s_sheen; /* track S: per-texture strengths (surf line) */
 } mats[MAX_LAYERS];
 static int mats_dirty = 1;
 /* B4 mat_look (smoke stream). While it is on, the GPU copy of a material's 4th value (the
@@ -654,6 +655,11 @@ void rt_set_matlook(float strength, float wood, float metal, float stone)
 static struct { u32 hash; float rough, refl, metal, emis, coat; } overrides[2048];
 static u32 n_overrides;
 static int overrides_loaded;
+/* track S: wumrt_materials.ini lines "surf HASH RELIEF SHINE [CAVITY [SHEEN]]": strengths for that
+   colour texture, times surf_relief / surf_shine / surf_cavity / surf_sheen (0 = none; CAVITY and
+   SHEEN default to 1). */
+static struct { u32 hash; float relief, shine, cav, sheen; } surf_tab[1024];
+static u32 n_surf;
 /* wumrt_surfaces.ini: what a terrain texture is made of, one per line:
        HASH KIND [HEIGHT [DENSITY]]
    KIND grass or moss gives it shell layers; HEIGHT and DENSITY scale shell_height and
@@ -681,7 +687,7 @@ static void load_characters(void)
         u32 h;
         if (sscanf(line, " %8x %15[a-z]", &h, kind) != 2) continue;
         char_tex[n_chars].hash = h;
-        char_tex[n_chars].kind = !strcmp(kind, "skin") ? 1 : !strcmp(kind, "face") ? 2 : !strcmp(kind, "eye") ? 3 : !strcmp(kind, "foliage") ? 4 : !strcmp(kind, "accessory") ? 5 : !strcmp(kind, "hair") ? 6 : !strcmp(kind, "glasses") ? 7 : !strcmp(kind, "eyeball") ? 8 : 0;
+        char_tex[n_chars].kind = !strcmp(kind, "skin") ? 1 : !strcmp(kind, "face") ? 2 : !strcmp(kind, "eye") ? 3 : !strcmp(kind, "foliage") ? 4 : !strcmp(kind, "accessory") ? 5 : !strcmp(kind, "hair") ? 6 : !strcmp(kind, "glasses") ? 7 : 0;
         if (char_tex[n_chars].kind) n_chars++;
     }
     fclose(f);
@@ -694,9 +700,20 @@ static void load_overrides(void)
     char line[256];
     overrides_loaded = 1;
     n_overrides = 0;
+    n_surf = 0;
     if (!f) return;
     while (fgets(line, sizeof line, f) && n_overrides < 2048) {
         u32 h; float a, b, c, e = 0, k = 0;
+        int ns;
+        c = 1.0f; e = 1.0f;
+        if ((ns = sscanf(line, " surf %8x %f %f %f %f", &h, &a, &b, &c, &e)) >= 3) {
+            if (n_surf < 1024) {
+                surf_tab[n_surf].hash = h; surf_tab[n_surf].relief = a; surf_tab[n_surf].shine = b;
+                surf_tab[n_surf].cav = ns >= 4 ? c : 1.0f; surf_tab[n_surf++].sheen = ns >= 5 ? e : 1.0f;
+            }
+            continue;
+        }
+        c = 0; e = 0;
         if (sscanf(line, " %8x %f %f %f %f %f", &h, &a, &b, &c, &e, &k) >= 4) {
             overrides[n_overrides].hash = h; overrides[n_overrides].rough = a; overrides[n_overrides].refl = b;
             overrides[n_overrides].coat = k < 0 ? 0 : k > 1 ? 1 : k;
@@ -704,7 +721,7 @@ static void load_overrides(void)
         }
     }
     fclose(f);
-    rt_log("rt: %u material overrides read from wumrt_materials.ini", n_overrides);
+    rt_log("rt: %u material overrides and %u surf lines read from wumrt_materials.ini", n_overrides, n_surf);
 }
 
 static void load_surfaces(void)
@@ -773,10 +790,12 @@ static void layer_material_reset(u32 layer, u32 hash)
     struct layer_mat *m = &mats[layer];
     u32 i;
     int glasses;
+    float cutout = m->hash == hash ? m->cutout : 0.0f;  /* a reload keeps the see-through share (from the pixels) */
     if (!overrides_loaded) { load_overrides(); load_surfaces(); load_characters(); load_looks(); }
     memset(m, 0, sizeof *m);
     m->rough = 1.0f;
     m->hash = hash;
+    m->cutout = cutout;
     for (i = 0; i < n_chars; i++)
         if (char_tex[i].hash == hash) { m->chr = char_tex[i].kind; break; }
     for (i = 0; i < n_looks; i++)
@@ -784,9 +803,14 @@ static void layer_material_reset(u32 layer, u32 hash)
     /* glasses (a worm's lenses, star frames, eye whites; wumrt_materials.ini lists them as mirror
        glass or glossy plastic, which mirrors the sky over the face): with glasses_fix an accessory
        with a soft varnish; without it, as before (not a character texture) */
-    m->eyeball = m->chr == 8;               /* an eyeball is treated as glasses, and eye_glint knows it */
-    glasses = m->chr == 7 || m->chr == 8;
+    glasses = m->chr == 7;
     if (glasses) m->chr = R.glasses_fix ? 5 : 0;
+    for (i = 0; i < n_surf; i++)
+        if (surf_tab[i].hash == hash) {
+            m->s_listed = 1; m->s_relief = surf_tab[i].relief; m->s_shine = surf_tab[i].shine;
+            m->s_cav = surf_tab[i].cav; m->s_sheen = surf_tab[i].sheen;
+            break;
+        }
     for (i = 0; i < n_surfaces; i++)
         if (surfaces[i].hash == hash) {
             m->kind = surfaces[i].kind;
@@ -1161,11 +1185,21 @@ u32 rt_terrain_hash(u32 tex)
     return mats[layer_of_tex[tex]].hash;
 }
 
-/* 1 if the texture is a worm's eyeball (wumrt_characters.ini "eyeball"). */
-int rt_char_eyeball(u32 tex)
+/* track S: relief and shine for a lit draw's colour texture. 0 = none: the worms and their kit,
+   see-through cards (more than 1% of texels below alpha 0.5), glowing textures, unknown. 1 = a surf
+   line lists it, 2 = not listed; out = relief, shine, roughness, cavity, sheen (listed values; 1 1 1 1 if
+   not listed), 1 if it is a grass or moss texture (shell layers). */
+int rt_surf(u32 tex, float *out)
 {
-    if (!tex || tex >= 65536 || !layer_of_tex[tex]) return 0;
-    return mats[layer_of_tex[tex]].eyeball && mats[layer_of_tex[tex]].chr;
+    struct layer_mat *m;
+    if (!tex || tex >= 65536) return 0;
+    if (!layer_of_tex[tex] && (!gl_init() || !layer_for_texture(tex))) return 0;
+    m = &mats[layer_of_tex[tex]];
+    if (m->chr || m->cutout > 0.01f || m->emis[0] + m->emis[1] + m->emis[2] > 0.05f) return 0;
+    if (m->s_listed) { out[0] = m->s_relief; out[1] = m->s_shine; out[3] = m->s_cav; out[4] = m->s_sheen; }
+    else out[0] = out[1] = out[3] = out[4] = 1.0f;
+    out[2] = m->rough; out[5] = m->shell_h > 0 || m->kind == 1 || m->kind == 2 ? 1.0f : 0.0f;
+    return m->s_listed ? 1 : 2;
 }
 
 int rt_char_kind(u32 tex)
