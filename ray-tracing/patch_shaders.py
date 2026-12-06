@@ -1558,7 +1558,10 @@ float3 RtSurf( sampler2D tex, sampler2D nrm, float2 uv, float3 nb, float3 flat, 
 	float sg = rtSurf3.w > 0.5f ? 1 : sign( rtSurf.x + 1e-6f );
 	float mean4 = ( hx0 + hx1 + hy0 + hy1 ) * 0.25f;
 	float c = 0.25f * ( abs( hx0 - hm ) + abs( hx1 - hm ) + abs( hy0 - hm ) + abs( hy1 - hm ) ) + 0.03f;
-	hi = lerp( 0.5f, saturate( 0.5f + 0.5f * sg * ( mean4 - hm ) / c ), fade );
+	// a real height (the normal map's alpha) keeps its own scale, so tiny noise on flat panels stays tiny;
+	// painted brightness is normalised by its local contrast
+	hi = rtSurf3.w > 0.5f ? lerp( 0.5f, saturate( 0.5f + 10.0f * ( mean4 - hm ) ), fade )
+		: lerp( 0.5f, saturate( 0.5f + 0.5f * sg * ( mean4 - hm ) / c ), fade );
 	if ( rtSurf.x == 0 )
 		return nb;
 	float2 sl = float2( hx1 - hx0, hy1 - hy0 ) / c;			// about -2..2
@@ -1575,7 +1578,7 @@ float RtSurfAmb( float3 bent, float3 before, float hi, float sun, float4 rtSurf2
 {
 	float h = clamp( ( 1 + dot( bent, rtSurf2.xyz ) ) / max( 1 + dot( before, rtSurf2.xyz ), 0.3f ), 0.9f, 1.1f );
 	h = lerp( 1, h, 0.3f + 0.7f * saturate( sun ) );
-	return h * clamp( lerp( 1, 0.55f + 0.9f * hi, rtSurf3.x ), 0.6f, 1.2f );
+	return h * clamp( lerp( 1, 0.6f + 0.8f * hi, rtSurf3.x ), 0.6f, 1.05f );	// darkens hollows; level ground 1, tops at most +5%
 }
 
 // Soft sun lobe; raised parts shine more, hollows less (only where the height shows).
