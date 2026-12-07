@@ -626,6 +626,7 @@ static struct { GLuint array; u32 used, nfree; unsigned short free_list[MAX_LAYE
 static struct layer_mat {
     float rough, refl, metal, emis[3]; u32 hash; int from_file, logged;
     float coat;                     /* clear coat (wumrt_materials.ini 6th column, 0..1): toy plastic, car paint */
+    int eyeball;                    /* a worm's eyeball (wumrt_characters.ini "eyeball"): as glasses, plus eye_glint */
     float shell_h, shell_d;         /* grass or moss: relative height and blade density (0 = no shells) */
     int terrain_logged;
     float cutout;                   /* moss: share of see-through texels (alpha < 0.5), from the 128-px copy */
@@ -680,7 +681,7 @@ static void load_characters(void)
         u32 h;
         if (sscanf(line, " %8x %15[a-z]", &h, kind) != 2) continue;
         char_tex[n_chars].hash = h;
-        char_tex[n_chars].kind = !strcmp(kind, "skin") ? 1 : !strcmp(kind, "face") ? 2 : !strcmp(kind, "eye") ? 3 : !strcmp(kind, "foliage") ? 4 : !strcmp(kind, "accessory") ? 5 : !strcmp(kind, "hair") ? 6 : !strcmp(kind, "glasses") ? 7 : 0;
+        char_tex[n_chars].kind = !strcmp(kind, "skin") ? 1 : !strcmp(kind, "face") ? 2 : !strcmp(kind, "eye") ? 3 : !strcmp(kind, "foliage") ? 4 : !strcmp(kind, "accessory") ? 5 : !strcmp(kind, "hair") ? 6 : !strcmp(kind, "glasses") ? 7 : !strcmp(kind, "eyeball") ? 8 : 0;
         if (char_tex[n_chars].kind) n_chars++;
     }
     fclose(f);
@@ -783,7 +784,8 @@ static void layer_material_reset(u32 layer, u32 hash)
     /* glasses (a worm's lenses, star frames, eye whites; wumrt_materials.ini lists them as mirror
        glass or glossy plastic, which mirrors the sky over the face): with glasses_fix an accessory
        with a soft varnish; without it, as before (not a character texture) */
-    glasses = m->chr == 7;
+    m->eyeball = m->chr == 8;               /* an eyeball is treated as glasses, and eye_glint knows it */
+    glasses = m->chr == 7 || m->chr == 8;
     if (glasses) m->chr = R.glasses_fix ? 5 : 0;
     for (i = 0; i < n_surfaces; i++)
         if (surfaces[i].hash == hash) {
@@ -1157,6 +1159,13 @@ u32 rt_terrain_hash(u32 tex)
     if (!tex || tex >= 65536) return 0;
     if (!layer_of_tex[tex] && (!gl_init() || !layer_for_texture(tex))) return 0;
     return mats[layer_of_tex[tex]].hash;
+}
+
+/* 1 if the texture is a worm's eyeball (wumrt_characters.ini "eyeball"). */
+int rt_char_eyeball(u32 tex)
+{
+    if (!tex || tex >= 65536 || !layer_of_tex[tex]) return 0;
+    return mats[layer_of_tex[tex]].eyeball && mats[layer_of_tex[tex]].chr;
 }
 
 int rt_char_kind(u32 tex)

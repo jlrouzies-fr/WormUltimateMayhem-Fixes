@@ -20,6 +20,7 @@
 #include <string.h>
 #include "fx.h"
 #include "life.h"
+#include "post.h"     /* rt_post_camera, rt_post_mask: the smoke box on screen (fx_draw_log) */
 
 #define GL_SRC_ALPHA 0x0302
 #define GL_ONE_MINUS_SRC_ALPHA 0x0303
@@ -82,6 +83,10 @@ static void defaults(void)
 /* fx_replay: changing its value restarts every tracked light as if its blast had just begun
    (age 0: fx_flash and fx_punch fire again) - for an exact off/on pair on a REAL blast frozen by
    the pause menu (same place, power, sprites). Kept outside S: a settings reload must not fire it. */
+static int draw_log;                    /* fx_draw_log: per-frame draw counts (track F) */
+static u32 dl_draws, dl_smoke, dl_verts, dl_frame;
+static float dl_lo[3] = { 1e30f, 1e30f, 1e30f }, dl_hi[3] = { -1e30f, -1e30f, -1e30f };   /* smoke vertices' world box, this frame */
+static u32 dl_sverts;
 static float replay_last = -12345.0f;
 static int replay_pending;
 
@@ -108,6 +113,7 @@ void fx_setting(const char *name, float v)
     else if (!strcmp(name, "fx_punch_time")) S.punch_time = v < 0.05f ? 0.05f : v > 2 ? 2 : v;
     else if (!strcmp(name, "fx_cap")) S.cap = v < 0 ? 0 : v;
     else if (!strcmp(name, "fx_cap_day")) S.cap_day = v;
+    else if (!strcmp(name, "fx_draw_log")) draw_log = (int)v;
     else if (!strcmp(name, "fx_replay")) {
         if (replay_last != -12345.0f && v != replay_last) replay_pending = 1;
         replay_last = v;
@@ -245,7 +251,7 @@ static void on_draw(const struct fx_draw_info *f)
     u32 per, nprim, p, k, n, stride;
     float power[3] = { 0, 0, 0 }, wsum = 0, cen[3] = { 0, 0, 0 }, lo[3] = { 1e30f, 1e30f, 1e30f }, hi[3] = { -1e30f, -1e30f, -1e30f };
     float tcp[3], texrgb[3] = { 1, 1, 1 }, weight;
-    int additive, alpha_blend;
+    int additive, alpha_blend, smoke_draw = 0;
     const u8 *vbase, *ibase, *cbase;
     u32 vlimit, ilimit, climit;
     if (!S.on && !S.log) return;
@@ -299,6 +305,7 @@ static void on_draw(const struct fx_draw_info *f)
         else { static const float one[3] = { 1, 1, 1 }; tc = one; }
         memcpy(tcp, tc, sizeof tcp);
     }
+    smoke_draw = draw_log && fx_smoke_texture(d->texture);
     for (p = 0; p < nprim; p++) {
         float w[4][3], col[4] = { 0, 0, 0, 0 }, area, e[3], a[3], b[3], cr[3], l;
         u32 j;
@@ -311,6 +318,10 @@ static void on_draw(const struct fx_draw_info *f)
             if ((u64)vi * stride + 12 > vlimit) return;
             v = (const float *)(vbase + (size_t)vi * stride);
             for (k = 0; k < 3; k++) w[j][k] = v[0] * m[k] + v[1] * m[4 + k] + v[2] * m[8 + k] + m[12 + k];
+            if (smoke_draw) {
+                for (k = 0; k < 3; k++) { if (w[j][k] < dl_lo[k]) dl_lo[k] = w[j][k]; if (w[j][k] > dl_hi[k]) dl_hi[k] = w[j][k]; }
+                dl_sverts++;
+            }
             vertex_colour(f, cbase, climit, vi, vc);
             for (k = 0; k < 4; k++) col[k] += vc[k] / (float)per;
         }
@@ -687,6 +698,11 @@ static void frame_end(void)
 
 void fx_on_draw(const struct fx_draw_info *f)
 {
+    if (draw_log && f->d) {
+        dl_draws++;
+        dl_verts += f->d->count;
+        if (fx_smoke_texture(f->d->texture)) dl_smoke++;
+    }
     double t0 = S.log ? now_ms() : 0;
     on_draw(f);
     if (S.log) C.draws += now_ms() - t0;
@@ -694,6 +710,33 @@ void fx_on_draw(const struct fx_draw_info *f)
 
 void fx_frame_end(void)
 {
+    dl_frame++;
+    if (draw_log) {
+        /* the smoke vertices' world box projected with the main camera: the screen box of the smoke */
+        float V[16], P[16], sun[3], col[3], x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+        u32 mw = 0, mh = 0, vw = 0, vh = 0;
+        int c, k2, behind = 0, ok = dl_sverts > 0 && rt_post_camera(V, P, sun, col) && rt_post_mask(&mw, &mh, &vw, &vh) && vw && vh;
+        if (ok)
+            for (c = 0; c < 8; c++) {
+                float pw[3], e[4], cl[4];
+                pw[0] = c & 1 ? dl_hi[0] : dl_lo[0]; pw[1] = c & 2 ? dl_hi[1] : dl_lo[1]; pw[2] = c & 4 ? dl_hi[2] : dl_lo[2];
+                for (k2 = 0; k2 < 4; k2++) e[k2] = pw[0] * V[k2] + pw[1] * V[4 + k2] + pw[2] * V[8 + k2] + V[12 + k2];
+                for (k2 = 0; k2 < 4; k2++) cl[k2] = e[0] * P[k2] + e[1] * P[4 + k2] + e[2] * P[8 + k2] + e[3] * P[12 + k2];
+                if (cl[3] <= 1e-3f) { behind = 1; continue; }
+                {
+                    float sx = (cl[0] / cl[3] * 0.5f + 0.5f) * vw, sy = (1.0f - (cl[1] / cl[3] * 0.5f + 0.5f)) * vh;
+                    if (sx < x0) x0 = sx; if (sx > x1) x1 = sx; if (sy < y0) y0 = sy; if (sy > y1) y1 = sy;
+                }
+            }
+        if (ok && x1 > x0) {
+            if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0; if (x1 > vw) x1 = (float)vw; if (y1 > vh) y1 = (float)vh;
+        }
+        rt_log("fx: frame %u draws %u smoke %u verts %u box %.0f %.0f %.0f %.0f area %.0f%s", dl_frame, dl_draws, dl_smoke, dl_verts,
+               ok && x1 > x0 ? x0 : -1.0f, ok && x1 > x0 ? y0 : -1.0f, ok && x1 > x0 ? x1 : -1.0f, ok && x1 > x0 ? y1 : -1.0f,
+               ok && x1 > x0 && y1 > y0 ? (x1 - x0) * (y1 - y0) : 0.0f, behind ? " (part behind the camera)" : "");
+    }
+    dl_draws = dl_smoke = dl_verts = 0; dl_sverts = 0;
+    { int kk; for (kk = 0; kk < 3; kk++) { dl_lo[kk] = 1e30f; dl_hi[kk] = -1e30f; } }
     double t0 = S.log ? now_ms() : 0;
     frame_end();
     if (!S.log) return;

@@ -142,9 +142,12 @@ void post_settings_begin(void)
     lk_on = 0;                                      /* grade.c: level_looks (round 15) */
 }
 
+static int ae_log;          /* post_ae_log: per-frame auto exposure (track F diagnostics) */
+
 int post_setting(const char *name, float v)
 {
-    if (!strcmp(name, "post")) S.on = v != 0;
+    if (!strcmp(name, "post_ae_log")) ae_log = (int)v;
+    else if (!strcmp(name, "post")) S.on = v != 0;
     else if (!strcmp(name, "hdr")) S.hdr = v != 0;
     else if (!strcmp(name, "exposure")) S.exposure = v;
     else if (!strcmp(name, "tone_contrast")) S.contrast = v;
@@ -847,6 +850,15 @@ void post_frame_end(void)
             G.gpu_us += ns / 1000; G.timed++;
             G.query_pending = 0;
         }
+    }
+    if (ae_log && S.on && G.focus && pg_state > 0 && G.ctx == wglGetCurrentContext()) {
+        float fx[4] = { 0, 0, 0, 0 };
+        GLint prev = 0;
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev);
+        glBindTexture(GL_TEXTURE_2D, G.focus);
+        glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_FLOAT, fx);
+        glBindTexture(GL_TEXTURE_2D, (GLuint)prev);
+        rt_log("post: ae frame %u: scene lum %.4f (log2 %.3f), measured %d", F.frame, pow(2.0, fx[2]), fx[2], fx[3] > 0.5f);
     }
     if (S.on && F.frame - F.last_log >= 300) {
         F.last_log = F.frame;
