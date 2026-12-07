@@ -1532,6 +1532,62 @@ rep("\t\toutCol.rgb *= light * rtSmoke.y;\n\t}\n}",
     "}")
 p.write_text(s, encoding="latin1", newline="")
 
+# ---- cavity (round 16 track S, round 17 track L): hollows of an installed normal map get less indirect light ----
+# surf_cavity in wumrt.ini (0 = off). Only textures with an installed normal map (bump on), never the worms,
+# see-through cards, glowing or grass/moss textures, landscape decor or grass shell layers.
+CAV_HELPER = """
+// Cavity from the installed normal map's height (its alpha, relief.py): hollows get less of the traced
+// indirect light; level ground keeps it and tops gain at most 5%, so no halo around carvings.
+// rtCav = (strength, log2 texels per repeat, 0, 0). Read at a coarse level (about 2^rtCav.y texels per
+// repeat) so it follows the big carved shapes, never per-texel grain; fades out where a coarse texel
+// covers under 3 pixels or the mapping is stretched past 3:1.
+float RtCav( sampler2D nrm, float2 uv, float3 flat, float3 pos, float4 rtCav )
+{
+	if ( rtCav.x == 0 )
+		return 1;
+	float d = exp2( -rtCav.y );
+	float2 du1 = ddx( uv );
+	float2 du2 = ddy( uv );
+	float px = d / max( max( length( du1 ), length( du2 ) ), 1e-8f );
+	float fade = saturate( ( px - 1.5f ) / 1.5f );
+	float3 n = normalize( flat );
+	float3 dp1 = ddx( pos );
+	float3 dp2 = ddy( pos );
+	float3 T = cross( dp2, n ) * du1.x + cross( n, dp1 ) * du2.x;
+	float3 B = cross( dp2, n ) * du1.y + cross( n, dp1 ) * du2.y;
+	float st = min( dot( T, T ), dot( B, B ) ) / max( max( dot( T, T ), dot( B, B ) ), 1e-20f );
+	fade *= saturate( ( st - 0.1f ) / 0.2f );
+	if ( fade <= 0 )
+		return 1;
+	float2 gx = float2( d, 0 );
+	float2 gy = float2( 0, d );
+	float h4 = tex2D( nrm, uv - gx, gx, gy ).a + tex2D( nrm, uv + gx, gx, gy ).a
+	         + tex2D( nrm, uv - gy, gx, gy ).a + tex2D( nrm, uv + gy, gx, gy ).a;
+	float hm = tex2D( nrm, uv, 4 * gx, 4 * gy ).a;		// the local mean, two levels coarser
+	float hi = lerp( 0.5f, saturate( 0.5f + 10.0f * ( 0.25f * h4 - hm ) ), fade );
+	return clamp( lerp( 1, 0.6f + 0.8f * hi, rtCav.x ), 0.6f, 1.05f );
+}
+"""
+p = cg / "FixedFunction.cg"
+s = p.read_text(encoding="latin1")
+rep("\nvoid CalculateLighting(", CAV_HELPER + "\nvoid CalculateLighting(")
+rep("\t\t\t\t\t\tuniform float4 rtRelief,\n", "\t\t\t\t\t\tuniform float4 rtRelief,\n\t\t\t\t\t\tuniform float4 rtCav,\n", count=4)
+rep("\trtAmbient *= RtHemi( rtN, inNormal, rtParams3 );\n",
+    "\trtAmbient *= RtHemi( rtN, inNormal, rtParams3 );\n"
+    "\trtAmbient *= RtCav( rtNormal, rtUv, inNormal, inPos, rtCav );\n", count=2)
+p.write_text(s, encoding="latin1", newline="")
+
+p = cg / "Landscape.cg"
+s = p.read_text(encoding="latin1")
+rep("\n// If we're in shadow, return zero, otherwise return 1\n", CAV_HELPER + "\n// If we're in shadow, return zero, otherwise return 1\n")
+rep("\t\t\t\t\t\tuniform float4 rtRelief,\n", "\t\t\t\t\t\tuniform float4 rtRelief,\n\t\t\t\t\t\tuniform float4 rtCav,\n", count=2)
+rep("rtParams3, rtRelief, rtShell,", "rtParams3, rtRelief, rtCav, rtShell,")
+rep("\trtAmbient *= RtHemi( n, inNormal, rtParams3 );\n",
+    "\trtAmbient *= RtHemi( n, inNormal, rtParams3 );\n"
+    "\tif ( inTexCoord0.w <= 0.5f && rtShell.y <= 0 )		// not decor, not grass shell layers\n"
+    "\t\trtAmbient *= RtCav( rtNormal, rtUv, inNormal, inPos, rtCav );\n")
+p.write_text(s, encoding="latin1", newline="")
+
 # ---- HDR for the film post-processing (post.c, hdr = 1 in wumrt.ini) ----
 # The lit shaders clamp their colour to 0..1. Into the game's 8-bit scene texture the hardware
 # clamps the same way, so nothing changes there; with hdr = 1 the scene texture holds 16-bit

@@ -149,6 +149,7 @@ struct prog {
     void *p_rt_shell;                /* terrain programs (vertex and fragment): the shell layer uniform */
     int shell_on;                    /* fragment program: rtShell was left non-zero */
     void *p_rt_relief;               /* lit fragment programs: the parallax relief uniform */
+    void *p_rt_cav;                  /* lit fragment programs: the cavity uniform (surf_cavity) */
     void *p_rt_smoke[6];             /* FFFragmentMainTexCol: lit smoke uniforms (see smoke_draw) */
     int smoke_last;                  /* rtSmoke was left on */
     void *p_sky[6];                  /* FFFragmentMainTex: rtSky, rtSkyR, rtSkyU, rtSkyF, rtSkySun, rtSkySunCol */
@@ -281,6 +282,7 @@ static void setup_program(struct prog *p, const struct cg_record *r)
             p->p_rt_char2 = p_cgGetNamedParameter(h, "rtChar2");
             p->p_rt_char3 = p_cgGetNamedParameter(h, "rtChar3");
             p->p_rt_relief = p_cgGetNamedParameter(h, "rtRelief");
+            p->p_rt_cav = p_cgGetNamedParameter(h, "rtCav");
             p->p_rt_wind = p_cgGetNamedParameter(h, "rtWind");
             p->p_rt_smoke[0] = p_cgGetNamedParameter(h, "rtSmoke");
             p->p_rt_smoke[1] = p_cgGetNamedParameter(h, "rtSmokeSun");
@@ -312,17 +314,18 @@ static void setup_program(struct prog *p, const struct cg_record *r)
 /* Hide this program's extra uniforms from the engine's parameter walks. */
 static void add_rt_params(const struct prog *p)
 {
-    void *h[32];
+    void *h[33];
     int i;
     h[8] = p->p_rt_char; h[9] = p->p_rt_char2; h[31] = p->p_rt_char3;
     h[0] = p->p_rt_normal; h[1] = p->p_rt_params3; h[2] = p->p_rt_refl; h[3] = p->p_rt_bounce;
     h[4] = p->p_rt_params2; h[5] = p->p_rt_params; h[6] = p->p_rt_mask; h[7] = p->p_rt_shell;
+    h[32] = p->p_rt_cav;
     h[10] = p->p_rt_relief; h[11] = p->p_rt_wind; h[12] = p->p_rt_water; h[13] = p->p_rt_blade;
     h[14] = p->p_rt_smoke[0]; h[15] = p->p_rt_smoke[1]; h[16] = p->p_rt_smoke[2]; h[17] = p->p_rt_smoke[3];
     h[18] = p->p_rt_smoke[4]; h[19] = p->p_rt_smoke[5];
     for (i = 0; i < 6; i++) h[20 + i] = p->p_sky[i];
     for (i = 0; i < 5; i++) h[26 + i] = p->p_rt_shore[i];
-    for (i = 0; i < 32; i++)
+    for (i = 0; i < 33; i++)
         if (h[i] && n_rt_param_handles < MAX_RT_PARAMS) rt_param_handles[n_rt_param_handles++] = h[i];
 }
 
@@ -1328,6 +1331,9 @@ static void capture_sky(struct prog *vp, u32 kind, GLenum mode, u32 first, u32 c
 
 #include "round.c"
 
+/* Cavity (surf_cavity, 0 = off): hollows of an installed normal map get less of the traced indirect
+   light; surf_res = log2 texels per repeat the height is read at (6: 64). */
+static float cav_strength, cav_res = 6.0f;
 static float relief_depth, relief_shadow = 6.0f;     /* parallax relief: depth scale (0 = off), self-shadow strength */
 /* edges: sculpted soil lips on terrain cut faces (Landscape.cg RtEdge, rtRelief.zw);
    strength 0 = off (negative = debug view), radius = lip size in world units */
@@ -1601,6 +1607,8 @@ static void before_draw(u32 kind, GLenum mode, u32 first, u32 count, GLenum ityp
                    height 0 is, in texture repeats (0.04 as relief.py writes them, times the setting) */
                 if (fp->p_rt_relief)
                     real_cgGLSetParameter4f(fp->p_rt_relief, nm ? 0.04f * relief_depth : 0.0f, relief_shadow, edges_strength, edges_radius);
+                if (fp->p_rt_cav)
+                    real_cgGLSetParameter4f(fp->p_rt_cav, nm && cav_strength != 0 && rt_cav_ok(fp->tex0) ? cav_strength : 0.0f, cav_res, 0.0f, 0.0f);
             }
             if (fp->p_rt_shore[1] && fp->p_rt_shore[4]) {
                 /* Shore (water stream): planes that give, from the eye-space position the shader
@@ -2214,7 +2222,7 @@ static void read_settings(void)
     float ml_s = 0, ml_wood = 1, ml_metal = 1, ml_stone = 1;                                /* B4 mat_look */
     float lf_glow = 0, lf_wrap = 0, lf_depth = 40.0f;
     float sy_style = 0, sy_clouds = 0.5f, sy_sun = 1.0f;
-    float rl_depth = 0.0f, rl_shadow = 6.0f;
+    float rl_depth = 0.0f, rl_shadow = 6.0f, cv_str = 0.0f, cv_res = 6.0f;
     int tex_compress = 0, tex_max = 0;
     int on = 1, samples = 8, filter = 2, sky = 0, sandbox = 0;
     if (!f) return;
@@ -2342,6 +2350,8 @@ static void read_settings(void)
         else if (!strcmp(name, "sky_clouds")) sy_clouds = v;
         else if (!strcmp(name, "sky_sun")) sy_sun = v;
         else if (!strcmp(name, "relief")) rl_depth = v;
+        else if (!strcmp(name, "surf_cavity")) cv_str = v;
+        else if (!strcmp(name, "surf_res")) cv_res = v;
         else if (!strcmp(name, "relief_shadow")) rl_shadow = v;
         else if (!strncmp(name, "smoke", 5)) smoke_setting(name, v);
         else if (!strcmp(name, "tex_compress")) tex_compress = (int)v;
@@ -2417,6 +2427,8 @@ static void read_settings(void)
     scatter_on = scatter;
     relief_depth = rl_depth;
     relief_shadow = rl_shadow;
+    cav_strength = cv_str < 0 ? 0 : cv_str;
+    cav_res = cv_res >= 2 && cv_res <= 10 ? cv_res : 6.0f;
     rt_set_scatter(scatter, sc_density, sc_size);
     rt_set_decor(dc_flowers, dc_mushrooms, dc_shells, dc_vines);
     decor_on = dc_flowers > 0 || dc_mushrooms > 0 || dc_shells > 0 || dc_vines > 0;

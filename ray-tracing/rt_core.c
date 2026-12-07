@@ -773,9 +773,11 @@ static void layer_material_reset(u32 layer, u32 hash)
     struct layer_mat *m = &mats[layer];
     u32 i;
     int glasses;
+    float cutout = m->hash == hash ? m->cutout : 0.0f;  /* a reload keeps the see-through share (from the pixels) */
     if (!overrides_loaded) { load_overrides(); load_surfaces(); load_characters(); load_looks(); }
     memset(m, 0, sizeof *m);
     m->rough = 1.0f;
+    m->cutout = cutout;
     m->hash = hash;
     for (i = 0; i < n_chars; i++)
         if (char_tex[i].hash == hash) { m->chr = char_tex[i].kind; break; }
@@ -1162,6 +1164,17 @@ u32 rt_terrain_hash(u32 tex)
 }
 
 /* 1 if the texture is a worm's eyeball (wumrt_characters.ini "eyeball"). */
+/* Cavity (surf_cavity): 1 if this colour texture may take it. Never the worms and their kit,
+   see-through cards (more than 1% of texels below alpha 0.5), glowing textures, grass or moss. */
+int rt_cav_ok(u32 tex)
+{
+    struct layer_mat *m;
+    if (!tex || tex >= 65536 || !layer_of_tex[tex]) return 0;
+    m = &mats[layer_of_tex[tex]];
+    if (m->chr || m->cutout > 0.01f || m->emis[0] + m->emis[1] + m->emis[2] > 0.05f) return 0;
+    return !(m->shell_h > 0 || m->kind == 1 || m->kind == 2);
+}
+
 int rt_char_eyeball(u32 tex)
 {
     if (!tex || tex >= 65536 || !layer_of_tex[tex]) return 0;

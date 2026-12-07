@@ -96,6 +96,13 @@ def main():
     print("hash      spec share  area share  mean spec  rough refl metal src")
     for sh, ar, mn, hsh, rough, refl, metal, src in rows[:top]:
         print(f"{hsh}  {sh * 100:8.1f}%  {ar * 100:8.1f}%  {mn:9.4f}  {rough:5.2f} {refl:4.2f} {metal:4.0f}  {src}")
+    npz = sys.argv[sys.argv.index("--npz") + 1] if "--npz" in sys.argv else None
+    if npz:                                 # per-pixel texture hash (0 = no surface), for aiming at a texture
+        hmap = np.zeros(lay.shape, dtype=np.uint32)
+        for l in np.unique(lay[surf]):
+            if 0 <= l < len(table):
+                hmap[lay == l] = int(table[l][0], 16)
+        np.savez_compressed(npz, hash=hmap)
     if csv:
         with open(csv, "w", encoding="utf-8", newline="\n") as f:
             f.write("hash,spec_share,area_share,mean_spec,rough,refl,metal,src\n")
