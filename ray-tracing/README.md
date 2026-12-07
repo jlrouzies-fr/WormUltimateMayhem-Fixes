@@ -1372,6 +1372,47 @@ uniforms do not reach the bound gp4 program, or the particles are drawn by anoth
 object than the one the harness sees as bound). The patched shaders compile with the game's
 cg.dll (gp4vp/gp4fp) and selftests pass with smoke = 1.
 
+## Smoke shadows
+
+The game's smoke puffs are unlit sprites; the rays never see them, so by default smoke casts
+nothing. With `smoke_shadow > 0` the ground, the props and the worms under a smoke cloud lose
+part of their sunlight, softly, and the shade follows the puffs as they rise and break up.
+
+- fx.c already reads every blended sprite draw of the main view. For the ones whose texture is
+  one smoke puff (`puff_texture`: white or grey, partly transparent, opaque in the middle and
+  clear along its border) it hands each sprite to the tracer: centre, radius (0.45 x the quad's
+  side) and the vertex alpha as its opacity (`rt_smoke_puff`). The middle-against-border test
+  keeps out the worms' name tags, which are drawn the same way from a white font sheet, and the
+  smoke's second, softer halo layer (same sprites again, larger and fainter).
+  The game does not fade smoke with vertex alpha: a puff grows, then shrinks away, and its shade
+  does the same.
+- At the next trace rt_core.c (`smoke_upload`) lays the puffs out across the sun's direction as
+  a 16 x 16 map: per cell the amount of smoke the light crosses there and where that smoke ends
+  on the sun's side. The map sits on the heaviest smoke near the camera and covers its bounds, at
+  most 160 world units (torches and far blasts stay outside). It goes to the tracer as plain uniforms (32 matrices), no texture.
+- wumrt_trace.comp (`smokeLight`) reads the map with a smooth blend between cells and multiplies
+  the sun by `1 - strength * (1 - exp(-amount))`, only for points behind the smoke as the sun
+  sees it. It rides on the cloud shadows' factor, so direct sun, the bounce light and the
+  history check all take it. No loops in the shader; four cells per call.
+
+| setting | default | meaning |
+|---|---|---|
+| `smoke_shadow` | 0 | strength: how much of the sun dense smoke takes away (0 = off, 0.7 a good start) |
+| `smoke_shadow_size` | 1 | scale of each puff's radius in the map; a negative value also logs the map once a second |
+| `smoke_test_x`, `_y`, `_z`, `smoke_test_r` | 0 | debug: a still ball of 40 test puffs of that radius at that place (`smoke_test_r = 0`: none), to see the shade without waiting for a blast |
+
+With `fx_log = 1` the log also names each smoke-like texture once (average, middle and border
+alpha, and whether it casts) and, once a second, how many sprites each one drew.
+
+State (2026-12-07): proven on the test ball only (captures/r18_smoke_shadow_test.png). The blast
+puffs are the sprites this catches (80 per blast and texture layer, tinted by a constant colour, no
+vertex colours), but no capture of a real blast with the shade on and off exists yet: the game
+often shows a blast only in its picture-in-picture replay, and it draws a blast's sprites only for
+its own camera, so the free camera sees no smoke unless the game's camera looks there too. Not
+merged; off by default.
+
+Limits: only smoke that is drawn in the main view casts (the game culls what is off screen); one frame late; one map, so of two blasts far apart only the heavier or nearer one casts; the smoke itself stays unlit; explosion lights (fx.c) are not blocked by smoke.
+
 ## Atmospheric depth
 
 Distant surfaces fade towards the sky's own colour, more so low down (aerial perspective plus

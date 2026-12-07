@@ -2918,6 +2918,190 @@ static void props_upload(const double *eye, int tex)
     if (props_u[2] >= 0) gl.Uniform1i(props_u[2], on ? props_n : 0);
 }
 
+/* Smoke shadows. The game's smoke puffs are unlit sprites and not in the scene the rays see.
+   fx.c hands over each main-view smoke sprite of a frame (rt_smoke_puff); at the next trace they
+   are laid out across the sun's direction as a 16 x 16 map around the heaviest smoke near the eye
+   (at most 160 world units wide; amount of smoke the light crosses,
+   and where that smoke ends towards the sun), which wumrt_trace.comp (smokeLight) multiplies into
+   the sun everywhere the clouds' factor is used. One frame late, which smoke does not show. */
+#define SMK_MAX 4096
+#define SMK_N 16
+#define SMK_SPAN 160.0f         /* the map never covers more than this (world units) */
+#define SMK_BIN 40.0f           /* bins that find where most of the smoke is */
+#define SMK_TAB 256
+static struct { float s, size; int log; } SMK = { 0, 1, 0 };
+static float smk_puff[SMK_MAX][6];      /* centre, radius, opacity (and, while the map is built, its weight) */
+static u32 smk_n;
+static GLuint smk_prog;
+static GLint smk_u[4];
+
+void rt_set_smoke_shadow(float strength, float size)
+{
+    SMK.s = strength < 0 ? 0 : strength > 1 ? 1 : strength;
+    SMK.log = size < 0;                 /* smoke_shadow_size < 0: log the map once a second */
+    if (size < 0) size = -size;
+    SMK.size = size < 0.25f ? 0.25f : size > 4 ? 4 : size;
+    if (SMK.s <= 0) smk_n = 0;
+}
+
+int rt_smoke_shadow_wanted(void) { return SMK.s > 0 && R.enabled; }
+
+/* Test smoke (smoke_test_r > 0): a still ball of 40 puffs around a world point, so the shadow can
+   be judged on a view of one's choosing without waiting for the game to make smoke there. */
+static float smk_test[4];
+void rt_set_smoke_test(float x, float y, float z, float r) { smk_test[0] = x; smk_test[1] = y; smk_test[2] = z; smk_test[3] = r; }
+
+void rt_smoke_puff(const float *c, float radius, float alpha)
+{
+    float *p;
+    if (SMK.s <= 0 || smk_n >= SMK_MAX || !(radius > 0) || !(alpha > 0)) return;
+    p = smk_puff[smk_n++];
+    p[0] = c[0]; p[1] = c[1]; p[2] = c[2]; p[3] = radius; p[4] = alpha > 1 ? 1 : alpha;
+}
+
+static void smoke_upload(const double *sun, const double *eye)
+{
+    static float map[32 * 16], U[4], V[4], P[4], last[2];
+    static u32 built = 0xffffffffu, last_frame;
+    static int have_last;
+    if (smk_prog != R.prog) {
+        smk_prog = R.prog;
+        smk_u[0] = gl.GetUniformLocation(R.prog, "uSmokeMap");
+        smk_u[1] = gl.GetUniformLocation(R.prog, "uSmokeU");
+        smk_u[2] = gl.GetUniformLocation(R.prog, "uSmokeV");
+        smk_u[3] = gl.GetUniformLocation(R.prog, "uSmokeP");
+    }
+    if (smk_u[3] < 0) return;
+    if (built != R.frame) {             /* once a frame: the puffs collected since the last build */
+        u32 i, n;
+        int x, y;
+        if (SMK.s > 0 && smk_test[3] > 0) {
+            u32 k, h = 12345u;
+            for (k = 0; k < 40; k++) {
+                float c[3];
+                for (i = 0; i < 3; i++) { h = h * 1664525u + 1013904223u; c[i] = smk_test[i] + smk_test[3] * ((float)(h >> 8) / 8388608.0f - 1.0f) * (i == 1 ? 0.5f : 0.8f); }
+                rt_smoke_puff(c, 0.35f * smk_test[3], 0.9f);
+            }
+        }
+        n = smk_n;
+        built = R.frame;
+        smk_n = 0;
+        P[0] = P[1] = P[2] = P[3] = 0;
+        if (SMK.s > 0 && n) {
+            static int bkey[SMK_TAB][2];
+            static float bw[SMK_TAB], bu[SMK_TAB], bv[SMK_TAB];
+            static u8 bused[SMK_TAB];
+            double lu[3], lv[3], l;
+            double up[3] = { 0, 1, 0 };
+            float lo[2] = { 1e30f, 1e30f }, hi[2] = { -1e30f, -1e30f }, cen[2] = { 0, 0 }, wsum = 0, rsum = 0, span, cell, u0, v0, best = 0;
+            int bi = -1, in = 0;
+            if (fabs(sun[1]) >= 0.9) { up[0] = 1; up[1] = 0; }
+            lu[0] = sun[1] * up[2] - sun[2] * up[1]; lu[1] = sun[2] * up[0] - sun[0] * up[2]; lu[2] = sun[0] * up[1] - sun[1] * up[0];
+            l = sqrt(lu[0] * lu[0] + lu[1] * lu[1] + lu[2] * lu[2]);
+            if (l < 1e-9) l = 1;
+            lu[0] /= l; lu[1] /= l; lu[2] /= l;
+            lv[0] = sun[1] * lu[2] - sun[2] * lu[1]; lv[1] = sun[2] * lu[0] - sun[0] * lu[2]; lv[2] = sun[0] * lu[1] - sun[1] * lu[0];
+            if (have_last && R.frame - last_frame > 30) have_last = 0;
+            /* Each puff in the map's frame: (u, v) across the sun, s along it, radius scaled by
+               smoke_shadow_size, and its weight: the smoke in it, less the further from the eye.
+               The level has smoke in many places (torches, chimneys, several blasts); 256 cells
+               cannot cover them all, so the weights go into 40-unit bins and the heaviest bin
+               says where the map sits (the bin of the last map counts 1.5x, so it does not hop). */
+            memset(bused, 0, sizeof bused);
+            for (i = 0; i < n; i++) {
+                float *p = smk_puff[i];
+                float dx = p[0] - (float)eye[0], dy = p[1] - (float)eye[1], dz = p[2] - (float)eye[2];
+                float u = (float)(p[0] * lu[0] + p[1] * lu[1] + p[2] * lu[2]);
+                float v = (float)(p[0] * lv[0] + p[1] * lv[1] + p[2] * lv[2]);
+                float s = (float)(p[0] * sun[0] + p[1] * sun[1] + p[2] * sun[2]);
+                float r = p[3] * SMK.size, w = p[4] * r * r / (1.0f + (dx * dx + dy * dy + dz * dz) / (300.0f * 300.0f));
+                int kx = (int)floorf(u / SMK_BIN), ky = (int)floorf(v / SMK_BIN), k;
+                u32 h = ((u32)kx * 73856093u ^ (u32)ky * 19349663u) & (SMK_TAB - 1);
+                p[0] = u; p[1] = v; p[2] = s; p[3] = r; p[5] = w;
+                for (k = 0; k < SMK_TAB; k++, h = (h + 1) & (SMK_TAB - 1)) {
+                    if (!bused[h]) { bused[h] = 1; bkey[h][0] = kx; bkey[h][1] = ky; bw[h] = bu[h] = bv[h] = 0; }
+                    if (bkey[h][0] == kx && bkey[h][1] == ky) { bw[h] += w; bu[h] += u * w; bv[h] += v * w; break; }
+                }
+            }
+            for (i = 0; i < SMK_TAB; i++) {
+                float w;
+                if (!bused[i] || bw[i] <= 0) continue;
+                w = bw[i];
+                if (have_last && bkey[i][0] == (int)floorf(last[0] / SMK_BIN) && bkey[i][1] == (int)floorf(last[1] / SMK_BIN)) w *= 1.5f;
+                if (w > best) { best = w; bi = (int)i; }
+            }
+            if (bi >= 0) {
+                float c0[2], c1[2] = { 0, 0 }, w1 = 0;
+                c0[0] = bu[bi] / bw[bi]; c0[1] = bv[bi] / bw[bi];
+                for (i = 0; i < n; i++) {       /* the smoke around that spot: its centre... */
+                    const float *p = smk_puff[i];
+                    float du = p[0] - c0[0], dv = p[1] - c0[1];
+                    if (du * du + dv * dv > 60.0f * 60.0f) continue;
+                    c1[0] += p[0] * p[5]; c1[1] += p[1] * p[5]; w1 += p[5];
+                }
+                if (w1 > 0) { c1[0] /= w1; c1[1] /= w1; } else { c1[0] = c0[0]; c1[1] = c0[1]; }
+                for (i = 0; i < n; i++) {       /* ...and its bounds, up to SMK_SPAN wide */
+                    const float *p = smk_puff[i];
+                    float w = p[4] * p[3] * p[3];
+                    if (fabsf(p[0] - c1[0]) > 0.5f * SMK_SPAN || fabsf(p[1] - c1[1]) > 0.5f * SMK_SPAN) continue;
+                    if (p[0] - p[3] < lo[0]) lo[0] = p[0] - p[3]; if (p[0] + p[3] > hi[0]) hi[0] = p[0] + p[3];
+                    if (p[1] - p[3] < lo[1]) lo[1] = p[1] - p[3]; if (p[1] + p[3] > hi[1]) hi[1] = p[1] + p[3];
+                    wsum += w; rsum += p[3] * w; in++;
+                }
+            }
+            if (in) {
+                span = hi[0] - lo[0] > hi[1] - lo[1] ? hi[0] - lo[0] : hi[1] - lo[1];
+                if (span > SMK_SPAN) span = SMK_SPAN;
+                if (span < 32) span = 32;
+                cen[0] = 0.5f * (lo[0] + hi[0]); cen[1] = 0.5f * (lo[1] + hi[1]);
+                last[0] = cen[0]; last[1] = cen[1]; last_frame = R.frame; have_last = 1;
+                cell = span / (float)SMK_N;
+                u0 = cen[0] - 0.5f * span; v0 = cen[1] - 0.5f * span;
+                for (i = 0; i < SMK_N * SMK_N; i++) { map[i * 2] = 0; map[i * 2 + 1] = -1e30f; }
+                for (i = 0; i < n; i++) {
+                    const float *p = smk_puff[i];
+                    float r = p[3] > 0.75f * cell ? p[3] : 0.75f * cell;      /* never thinner than the map can hold: */
+                    float q = p[4] * 1.5f * (p[3] * p[3]) / (r * r);           /* ...the same amount of smoke, spread wider */
+                    float fx0 = (p[0] - r - u0) / cell, fx1 = (p[0] + r - u0) / cell, fy0 = (p[1] - r - v0) / cell, fy1 = (p[1] + r - v0) / cell;
+                    int x0, x1, y0, y1;
+                    if (fx1 < 0 || fy1 < 0 || fx0 >= SMK_N || fy0 >= SMK_N) continue;      /* outside the map */
+                    x0 = fx0 < 0 ? 0 : (int)fx0; y0 = fy0 < 0 ? 0 : (int)fy0;
+                    x1 = fx1 >= SMK_N ? SMK_N - 1 : (int)fx1; y1 = fy1 >= SMK_N ? SMK_N - 1 : (int)fy1;
+                    for (y = y0; y <= y1; y++)
+                        for (x = x0; x <= x1; x++) {
+                            float du = u0 + ((float)x + 0.5f) * cell - p[0], dv = v0 + ((float)y + 0.5f) * cell - p[1];
+                            float k = 1.0f - (du * du + dv * dv) / (r * r);
+                            float *m = map + (y * SMK_N + x) * 2;
+                            if (k <= 0) continue;
+                            m[0] += q * k * k;
+                            if (p[2] + p[3] > m[1]) m[1] = p[2] + p[3];
+                        }
+                }
+                for (i = 0; i < 3; i++) { U[i] = (float)lu[i]; V[i] = (float)lv[i]; }
+                U[3] = u0; V[3] = v0;
+                P[0] = 1.0f / cell; P[1] = SMK.s;
+                P[2] = wsum > 0 && rsum / wsum > 2.0f ? 0.5f * wsum / rsum : 0.25f;      /* fades in over one mean puff's width */
+                if (SMK.log && R.frame % 30 == 0) {
+                    float mx = 0, ms = 0, mw = 0;
+                    for (i = 0; i < SMK_N * SMK_N; i++) if (map[i * 2] > mx) mx = map[i * 2];
+                    for (i = 0; i < n; i++)
+                        if (fabsf(smk_puff[i][0] - cen[0]) < 0.5f * span && fabsf(smk_puff[i][1] - cen[1]) < 0.5f * span) { ms += smk_puff[i][2]; mw += 1; }
+                    if (mw > 0) ms /= mw;
+                    rt_log("smoke shadow: %u puffs, %d in the map (%.0f wide, cell %.1f) around %.1f %.1f %.1f, mean radius %.1f, most smoke %.2f", n, in, span, cell,
+                           cen[0] * lu[0] + cen[1] * lv[0] + ms * sun[0], cen[0] * lu[1] + cen[1] * lv[1] + ms * sun[1], cen[0] * lu[2] + cen[1] * lv[2] + ms * sun[2],
+                           wsum > 0 ? rsum / wsum : 0.0f, mx);
+                }
+            }
+        }
+    }
+    if (P[1] > 0) {
+        if (smk_u[0] >= 0) gl.UniformMatrix4fv(smk_u[0], 32, GL_FALSE, map);
+        if (smk_u[1] >= 0) gl.Uniform4f(smk_u[1], U[0], U[1], U[2], U[3]);
+        if (smk_u[2] >= 0) gl.Uniform4f(smk_u[2], V[0], V[1], V[2], V[3]);
+    }
+    gl.Uniform4f(smk_u[3], P[0], P[1], P[2], P[3]);
+}
+
 /* B4 mat_look: (strength, wood, metal, stone) for the tracer; 0 strength = off. */
 static void matlook_upload(int tex)
 {
@@ -3559,6 +3743,7 @@ static int trace(struct cam *c)
         gl.Uniform1i(R.u_ncaps, tex && R.char_contact != 0 ? caps_n : 0);
         props_upload(eye, tex);                 /* B4 prop_contact (smoke stream) */
         matlook_upload(tex);                    /* B4 mat_look (smoke stream) */
+        smoke_upload(sun, eye);                 /* smoke shadows */
         if (tex) {
             if (!R.buf_mat) { gl.GenBuffers(1, &R.buf_mat); mats_dirty = 1; }
             if (mats_dirty) {

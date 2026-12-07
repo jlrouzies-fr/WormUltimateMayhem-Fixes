@@ -86,6 +86,37 @@ uniform vec4 uSunCut;
 uniform vec4 uSunN;    // y = 1 (sun_probe_guard): fewer probes only where last frame's sun here was uniform
 uniform vec4 uGiRate;                   // x = 1, 2 or 4: share of the pixel blocks that trace sky rays each frame is 1/x
 
+// ---- smoke shadows -----------------------------------------------------------------------
+// The game's smoke puffs are unlit sprites, not part of the scene the rays see. rt_core.c
+// (smoke_upload) gives them as a 16 x 16 map laid across the sun's direction: per cell how much
+// smoke the sunlight crosses there and where that smoke ends on the sun's side, so that only
+// what lies behind the smoke is shaded. No loops; 1 when uSmokeP.y is 0.
+uniform mat4 uSmokeMap[32];             // 8 cells per matrix: (amount, far end towards the sun) pairs
+uniform vec4 uSmokeU, uSmokeV;          // xyz = the map's two axes, w = where the map starts on that axis
+uniform vec4 uSmokeP;                   // x = cells per world unit, y = strength (0 = off), z = 1 / depth of the fade behind the smoke's top
+float smokeCell(ivec2 c, float s)
+{
+    if (c.x < 0 || c.y < 0 || c.x > 15 || c.y > 15) return 0.0;
+    int i = c.y * 16 + c.x, j = i & 7;
+    vec4 col = uSmokeMap[i >> 3][j >> 1];
+    vec2 e = (j & 1) == 0 ? col.xy : col.zw;
+    return e.x * clamp((e.y - s) * uSmokeP.z, 0.0, 1.0);
+}
+float smokeLight(vec3 p)
+{
+    if (uSmokeP.y <= 0.0) return 1.0;
+    vec2 g = vec2(dot(p, uSmokeU.xyz) - uSmokeU.w, dot(p, uSmokeV.xyz) - uSmokeV.w) * uSmokeP.x - 0.5;
+    if (g.x <= -1.0 || g.y <= -1.0 || g.x >= 16.0 || g.y >= 16.0) return 1.0;
+    ivec2 c = ivec2(floor(g));
+    vec2 f = g - vec2(c);
+    float s = dot(p, uSun);
+    f = f * f * (3.0 - 2.0 * f);
+    float t = mix(mix(smokeCell(c, s), smokeCell(c + ivec2(1, 0), s), f.x),
+                  mix(smokeCell(c + ivec2(0, 1), s), smokeCell(c + ivec2(1, 1), s), f.x), f.y);
+    return 1.0 - uSmokeP.y * (1.0 - exp(-t));
+}
+// ---- end smoke shadows -------------------------------------------------------------------
+
 // ---- moss: cloud shadows ----------------------------------------------------------------
 // Soft drifting cloud shadows: the point is carried along the sun direction down to the
 // height 0 plane, and a smooth value noise there (two octaves, thresholded softly) says how
@@ -103,11 +134,12 @@ float cloudNoise(vec2 x)
 }
 float cloudLight(vec3 p)
 {
-    if (uCloud.x <= 0.0) return 1.0;
+    float sm = smokeLight(p);            // smoke shadows ride on every use of the clouds' factor
+    if (uCloud.x <= 0.0) return sm;
     vec2 q = p.xz - uSun.xz * (p.y / max(uSun.y, 0.25)) + uCloud.zw;
     vec2 u = q / max(uCloud.y, 1.0);
     float c = cloudNoise(u) * 0.65 + cloudNoise(u * 2.3 + vec2(5.3, 1.7)) * 0.35;
-    return 1.0 - uCloud.x * smoothstep(0.42, 0.68, c);
+    return (1.0 - uCloud.x * smoothstep(0.42, 0.68, c)) * sm;
 }
 // ---- end moss: cloud shadows ------------------------------------------------------------
                                         // (1 only when there is no history), y = frame number, z = distance beyond

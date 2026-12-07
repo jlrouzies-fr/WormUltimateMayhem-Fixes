@@ -115,7 +115,7 @@ void fx_setting(const char *name, float v)
 }
 
 /* ---- texture colours: average of colour x alpha, and of alpha ----------------------- */
-static struct { GLuint tex; float rgb[3], prem[3], a; } tcol[256];
+static struct { GLuint tex; float rgb[3], prem[3], a, a_mid, a_rim; int w, h; u32 dn; float dr, da, dc; int cinfo; } tcol[256];    /* a_mid, a_rim: alpha in the middle and along the border */
 static u32 ntcol;
 
 static const float *tex_colour(GLuint tex)
@@ -143,8 +143,8 @@ static const float *tex_colour(GLuint tex)
     tcol[ntcol].prem[0] = tcol[ntcol].prem[1] = tcol[ntcol].prem[2] = 1;
     tcol[ntcol].a = 1;
     if (buf) {
-        double s[3] = { 0, 0, 0 }, p[3] = { 0, 0, 0 }, a = 0;
-        u32 n = (u32)w * (u32)h, k;
+        double s[3] = { 0, 0, 0 }, p[3] = { 0, 0, 0 }, a = 0, am = 0, ar = 0;
+        u32 n = (u32)w * (u32)h, k, nm = 0, nr = 0;
         glPushClientAttrib(GL_CLIENT_PIXEL_STORE_BIT);
         glPixelStorei(GL_PACK_ALIGNMENT, 1);
         glPixelStorei(GL_PACK_ROW_LENGTH, 0);
@@ -156,7 +156,14 @@ static const float *tex_colour(GLuint tex)
             double al = buf[i * 4 + 3] / 255.0;
             for (k = 0; k < 3; k++) { s[k] += buf[i * 4 + k] / 255.0; p[k] += buf[i * 4 + k] / 255.0 * al; }
             a += al;
+            {   /* the middle half and the outer eighth (smoke shadows: one puff per texture has a full middle and an empty border) */
+                int x = (int)(i % (u32)w), y = (int)(i / (u32)w);
+                if (x * 4 >= w && x * 4 < 3 * w && y * 4 >= h && y * 4 < 3 * h) { am += al; nm++; }
+                else if (x * 8 < w || x * 8 >= 7 * w || y * 8 < h || y * 8 >= 7 * h) { ar += al; nr++; }
+            }
         }
+        tcol[ntcol].a_mid = nm ? (float)(am / nm) : 0; tcol[ntcol].a_rim = nr ? (float)(ar / nr) : 0;
+        tcol[ntcol].w = w; tcol[ntcol].h = h;
         for (k = 0; k < 3; k++) { tcol[ntcol].rgb[k] = (float)(s[k] / n); tcol[ntcol].prem[k] = (float)(p[k] / n); }
         tcol[ntcol].a = (float)(a / n);
         free(buf);
@@ -229,6 +236,24 @@ static void vertex_colour(const struct fx_draw_info *f, const u8 *cbase, u32 cli
     }
 }
 
+/* Smoke for the smoke shadows (rt_smoke_puff): a smoke texture that holds ONE puff, i.e. opaque
+   in the middle and clear along its border. The game's world-space name tags are drawn with the
+   same program and a white, partly transparent font sheet, which fx_smoke_texture alone lets
+   through; a font sheet is as opaque in the middle as along the border. */
+static int puff_texture(GLuint tex)
+{
+    u32 k;
+    if (!fx_smoke_texture(tex)) return 0;
+    for (k = 0; k < ntcol && tcol[k].tex != tex; k++) ;
+    if (k == ntcol) return 0;
+    if (S.log && tcol[k].w > 0) {
+        rt_log("fx: smoke-like texture %u: alpha %.2f, middle %.2f, border %.2f -> %s", tex, tcol[k].a, tcol[k].a_mid, tcol[k].a_rim,
+               tcol[k].a_mid > 0.6f && tcol[k].a_mid > tcol[k].a_rim + 0.3f ? "a puff (casts)" : "not a puff");
+        tcol[k].w = -tcol[k].w;         /* logged once */
+    }
+    return tcol[k].a_mid > 0.6f && tcol[k].a_mid > tcol[k].a_rim + 0.3f;
+}
+
 /* Is a colour fire-like (for alpha-blended sprites with fx_alpha > 0): bright, red over blue. */
 static float fireness(const float *c)
 {
@@ -245,14 +270,14 @@ static void on_draw(const struct fx_draw_info *f)
     u32 per, nprim, p, k, n, stride;
     float power[3] = { 0, 0, 0 }, wsum = 0, cen[3] = { 0, 0, 0 }, lo[3] = { 1e30f, 1e30f, 1e30f }, hi[3] = { -1e30f, -1e30f, -1e30f };
     float tcp[3], texrgb[3] = { 1, 1, 1 }, weight;
-    int additive, alpha_blend;
+    int additive, alpha_blend, shadow = rt_smoke_shadow_wanted(), smoke = 0, like = -1;
     const u8 *vbase, *ibase, *cbase;
     u32 vlimit, ilimit, climit;
-    if (!S.on && !S.log) return;
+    if (!S.on && !S.log && !shadow) return;
     rej[0]++;
     additive = f->blend_dst == GL_ONE && (f->blend_src == GL_SRC_ALPHA || f->blend_src == GL_ONE);
     alpha_blend = f->blend_src == GL_SRC_ALPHA && f->blend_dst == GL_ONE_MINUS_SRC_ALPHA;
-    if (!additive && !(alpha_blend && (S.alpha > 0 || S.log))) { rej[1]++; last_blend = f->blend_src << 16 | f->blend_dst; return; }
+    if (!additive && !(alpha_blend && (S.alpha > 0 || S.log || shadow))) { rej[1]++; last_blend = f->blend_src << 16 | f->blend_dst; return; }
     if (!d->v_on || d->v_type != GL_FLOAT || d->v_size < 3) { rej[2]++; return; }
     vbase = (const u8 *)d->v_ptr;
     vlimit = 0xffffffffu;
@@ -299,6 +324,22 @@ static void on_draw(const struct fx_draw_info *f)
         else { static const float one[3] = { 1, 1, 1 }; tc = one; }
         memcpy(tcp, tc, sizeof tcp);
     }
+    smoke = shadow && alpha_blend && puff_texture(d->texture);      /* smoke shadows: hand its sprites to the tracer */
+    if (S.log && shadow && alpha_blend && fx_smoke_texture(d->texture)) {      /* fx_log: what is drawn with each smoke-like texture, once a second */
+        static DWORD t0;
+        DWORD t = GetTickCount();
+        u32 i;
+        if (t - t0 > 1000) {
+            for (i = 0; i < ntcol; i++) {
+                if (tcol[i].dn) rt_log("fx: smoke-like texture %u drew %u sprites in the last second, mean radius %.1f, mean alpha %.2f, mean red %.2f, colours %x",
+                                       tcol[i].tex, tcol[i].dn, tcol[i].dr / (float)tcol[i].dn, tcol[i].da / (float)tcol[i].dn, tcol[i].dc / (float)tcol[i].dn, tcol[i].cinfo);
+                tcol[i].dn = 0; tcol[i].dr = tcol[i].da = tcol[i].dc = 0;
+            }
+            t0 = t;
+        }
+        for (i = 0; i < ntcol && tcol[i].tex != d->texture; i++) ;
+        if (i < ntcol) { like = (int)i; tcol[i].cinfo = (f->col_on ? 0x10000 : 0) | (cbase ? 0x20000 : 0) | f->col_size << 12 | (f->col_type & 0xfff); }
+    }
     for (p = 0; p < nprim; p++) {
         float w[4][3], col[4] = { 0, 0, 0, 0 }, area, e[3], a[3], b[3], cr[3], l;
         u32 j;
@@ -318,6 +359,14 @@ static void on_draw(const struct fx_draw_info *f)
         if (per == 4) for (k = 0; k < 3; k++) b[k] = w[2][k] - w[0][k];
         cr[0] = a[1] * b[2] - a[2] * b[1]; cr[1] = a[2] * b[0] - a[0] * b[2]; cr[2] = a[0] * b[1] - a[1] * b[0];
         area = (float)sqrt(cr[0] * cr[0] + cr[1] * cr[1] + cr[2] * cr[2]) * (per == 4 ? 1.0f : 0.5f);
+        if (like >= 0 && area > 0) { tcol[like].dn++; tcol[like].dr += 0.45f * (float)sqrt(per == 4 ? area : 2.0f * area); tcol[like].da += col[3]; tcol[like].dc += col[0]; }
+        if (smoke && area > 0) {
+            /* one sprite (a quad, or one of its two triangles with half the opacity): the puff fills most of it */
+            float c3[3] = { 0, 0, 0 };
+            for (j = 0; j < per; j++) for (k = 0; k < 3; k++) c3[k] += w[j][k] / (float)per;
+            if (per == 4) rt_smoke_puff(c3, 0.45f * (float)sqrt(area), col[3]);
+            else rt_smoke_puff(c3, 0.45f * (float)sqrt(2.0f * area), 0.5f * col[3]);
+        }
         weight = f->blend_src == GL_SRC_ALPHA ? col[3] : 1.0f;
         if (!additive) {
             float lit[3];

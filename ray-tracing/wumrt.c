@@ -2193,6 +2193,7 @@ static void read_settings(void)
     int gi = 0, refl = 0, denoise = 3, spec = 0, gi_rate = 1, primary = 0, gi_res = 1, sun_probes = 0, gpu_profile = 0;
     char word[16];
     float cl_strength = 0, cl_scale = 160.0f, cl_speed = 6.0f;      /* moss: cloud shadows */
+    float smk_shadow = 0, smk_size = 1.0f, smk_test[4] = { 0, 0, 0, 0 }; /* smoke shadows (rt_set_smoke_shadow, rt_set_smoke_test) */
     int hold = 0;                                                   /* hold_drift */
     float sterm = 0;                                                /* skin_terminator */
     float scgi = 0, eglint = 0;                                     /* skin_cgi, eye_glint */
@@ -2278,6 +2279,12 @@ static void read_settings(void)
         else if (!strcmp(name, "primary")) primary = v != 0;
         else if (!strcmp(name, "cloud_shadows")) cl_strength = v;
         else if (!strcmp(name, "cloud_scale")) cl_scale = v;
+        else if (!strcmp(name, "smoke_shadow")) smk_shadow = v;
+        else if (!strcmp(name, "smoke_shadow_size")) smk_size = v;
+        else if (!strcmp(name, "smoke_test_x")) smk_test[0] = v;
+        else if (!strcmp(name, "smoke_test_y")) smk_test[1] = v;
+        else if (!strcmp(name, "smoke_test_z")) smk_test[2] = v;
+        else if (!strcmp(name, "smoke_test_r")) smk_test[3] = v;
         else if (!strcmp(name, "cloud_speed")) cl_speed = v;
         else if (!strcmp(name, "gi_far")) gi_far = v;
         else if (!strcmp(name, "reflections")) refl = v != 0;
@@ -2381,6 +2388,8 @@ static void read_settings(void)
     rt_set_gi_res(gi_res);
     rt_set_primary(primary);
     rt_set_clouds(cl_strength, cl_scale, cl_speed);
+    rt_set_smoke_shadow(smk_shadow, smk_size);
+    rt_set_smoke_test(smk_test[0], smk_test[1], smk_test[2], smk_test[3]);
     rt_set_hold(hold);
     hold_drift = hold;
     life_setting("life_hold", (float)hold);   /* the life clock holds with it (textures r15) */

@@ -158,6 +158,13 @@ extern u32 rt_pass_us[7];
 /* 2: sky and bounce rays at a quarter of the pixels, filled in along surfaces; 1: every pixel */
 void rt_set_gi_res(int res);
 void rt_set_clouds(float strength, float size, float speed);   /* moss: cloud shadows (strength 0 = off) */
+/* Smoke shadows: the game's smoke puffs are unlit sprites that the rays do not see. fx.c hands
+   each main-view smoke sprite over (centre, radius, opacity); the tracer takes the sun away under
+   them (a 16 x 16 map along the sun's direction, wumrt_trace.comp smokeLight). strength 0 = off. */
+void rt_set_smoke_shadow(float strength, float size);
+int rt_smoke_shadow_wanted(void);
+void rt_smoke_puff(const float *centre, float radius, float alpha);
+void rt_set_smoke_test(float x, float y, float z, float r);        /* debug: a still ball of test smoke (r 0 = none) */
 void rt_set_glasses_fix(int on);   /* worms' glasses and eye whites: a soft varnish instead of a mirror */
 void rt_set_hold(int on);   /* hold_drift: the cloud shadows stop where they are (for comparisons) */
 /* Trace what the sea mirrors, for the water shader; strength scales how reflective it is. */
